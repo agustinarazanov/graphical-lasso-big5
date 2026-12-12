@@ -1,15 +1,18 @@
 ---
 title: "De la matriz de correlación a una red: Graphical Lasso"
 subtitle: "¿Reconstruye una red de ítems los cinco rasgos de personalidad?"
-author: "Agustina, Florencia y Keila · Enfoque Estadístico del Aprendizaje (EEA) 2026"
+author: "Agustina, Florencia y Keila"
+date: "Enfoque Estadístico del Aprendizaje (EEA) · Diciembre de 2026"
 output:
   html_document:
     toc: true
     toc_float: true
+    number_sections: true
     code_folding: show
   html_notebook:
     toc: true
     toc_float: true
+    number_sections: true
 ---
 
 ```{r setup, include=FALSE}
@@ -17,30 +20,99 @@ knitr::opts_chunk$set(fig.align = "center", fig.width = 7, fig.height = 5,
                       message = FALSE, warning = FALSE)
 ```
 
-**Hipótesis.** Muchas correlaciones entre variables desaparecen al condicionar en
-el resto. Penalizar con L1 la inversa de la matriz de covarianza (la matriz de
-precisión) separa las dependencias **directas** del ruido, cosa que la matriz de
-correlación no deja ver. En un cuestionario de personalidad, esas dependencias
-directas deberían concentrarse dentro de cada rasgo, aunque el método no sepa
-nada de los rasgos.
+# Resumen {-}
 
-**Caso real.** 50 ítems del test de personalidad *Big Five* (IPIP-FFM, Open
-Psychometrics), 10 ítems por rasgo. La pregunta: sin decirle nada sobre los rasgos,
-¿la red estimada agrupa los ítems en los cinco rasgos? ¿Y ese resultado se repite
-en muestras independientes?
+La matriz de correlación mezcla relaciones directas e indirectas: dos variables
+pueden estar muy correlacionadas solo porque ambas dependen de una tercera. El
+**Graphical Lasso** estima la matriz de precisión (la inversa de la matriz de
+covarianza) con una penalidad L1, y con ella una red de correlaciones parciales
+donde cada arista es una dependencia directa entre dos variables, descontando
+todas las demás. En este trabajo explicamos el método, lo validamos con datos
+simulados y lo aplicamos a los 50 ítems del test de personalidad *Big Five*
+(IPIP), respondido por más de 600 mil personas. En una muestra de 5000 personas,
+la red concentra el 66% de su peso dentro de los rasgos (contra 48% en la matriz
+de correlación y 18% esperado por azar), y una detección de comunidades sin
+información sobre los rasgos encuentra cinco grupos que coinciden con ellos casi
+perfectamente (índice de Rand ajustado = 0.95). El resultado se replica en 100
+muestras independientes. Con los 600 mil casos casi todas las aristas son
+distintas de cero, lo que muestra que el método es más útil con muestras del
+tamaño de un estudio típico.
 
-El notebook sigue el plan de los cuatro videos:
+# Introducción
 
-1. Los datos, y correlación contra correlación parcial (secciones 1 y 2).
-2. Modelos gráficos gaussianos y la matriz de precisión (sección 3).
-3. El Graphical Lasso: verosimilitud penalizada, camino de λ y elección de λ
-   (sección 4).
-4. Caso real: la red de la personalidad (sección 5).
+Una matriz de correlación muestra qué variables se mueven juntas, pero no por
+qué. Si las ventas de helado y las visitas a la pileta están correlacionadas,
+puede ser porque una afecta a la otra o porque las dos dependen de la
+temperatura. Para distinguir esos casos hay que mirar la **correlación parcial**:
+la correlación entre dos variables una vez que se descuenta el efecto de todas
+las demás. Con muchas variables, las correlaciones parciales se obtienen de la
+matriz de precisión, y una red que conecta solo los pares con correlación
+parcial distinta de cero muestra las dependencias directas.
 
-Cada idea se muestra primero con datos simulados, donde sabemos la respuesta
-correcta, y después en los datos reales.
+Con datos reales, ninguna correlación parcial estimada es exactamente cero, por
+puro ruido. El **Graphical Lasso** (Friedman, Hastie y Tibshirani, 2008) resuelve
+esto con la misma idea del Lasso de regresión visto en la materia: una penalidad
+L1 que lleva a cero las relaciones más débiles y deja una red más simple.
 
-# Librerías
+En psicología, estas redes se usan para estudiar cómo se relacionan los ítems de
+un cuestionario (Epskamp y Fried, 2018). Si además se buscan grupos de ítems muy
+conectados entre sí, el procedimiento se conoce como *Exploratory Graph Analysis*
+(EGA; Golino y Epskamp, 2017) y sirve para descubrir las dimensiones que mide un
+test. Un cuestionario de personalidad es un buen caso para evaluar el método,
+porque sabemos de antemano qué rasgo mide cada ítem: podemos comparar lo que
+encuentra la red con esa estructura conocida.
+
+Lo que agrega este trabajo:
+
+1. Una explicación del método paso a paso, conectada con la regresión múltiple y
+   el Lasso, y validada con simulaciones donde conocemos la red verdadera.
+2. La aplicación a los 50 ítems del IPIP con una base de más de 600 mil personas,
+   que permite **replicar** el análisis en cien muestras independientes.
+3. Una comparación entre la red estimada con una muestra de tamaño típico y la
+   estimada con todos los datos, que muestra cómo cambia lo que el método puede y
+   no puede decir según el tamaño de muestra.
+
+**Estructura del documento.** La sección 2 plantea la pregunta y las
+hipótesis. La sección 3 describe los datos. La sección 4 explica el método y lo
+valida con simulaciones. La sección 5 presenta los resultados, ordenados por
+hipótesis, y las secciones 6 y 7 los discuten.
+
+**Relación con los videos.**
+
+| Video | Secciones |
+|---|---|
+| 1. Los datos, y correlación contra correlación parcial | 2, 3 y 4.1 |
+| 2. Modelos gráficos gaussianos y la matriz de precisión | 4.2 |
+| 3. El Graphical Lasso: penalidad, camino de λ y elección de λ | 4.3 y 4.4 |
+| 4. Caso real: la red de la personalidad | 4.5, 5, 6 y 7 |
+
+# Pregunta e hipótesis
+
+**Pregunta.** Una red de correlaciones parciales estimada con Graphical Lasso,
+sin ninguna información sobre los rasgos, ¿recupera la estructura de cinco
+rasgos del cuestionario IPIP de 50 ítems?
+
+**Hipótesis.**
+
+- **H1. Las dependencias directas se concentran dentro de los rasgos.** En la red
+  del Graphical Lasso, la proporción del peso total de las aristas que une ítems
+  de un mismo rasgo es mayor que en la matriz de correlación marginal, y mayor
+  que la proporción de pares de ítems del mismo rasgo (225 de 1225 pares, 18%).
+- **H2. La red recupera los cinco rasgos.** Una detección de comunidades sobre la
+  red, sin información sobre los rasgos, encuentra cinco comunidades que
+  coinciden con los rasgos. Criterio: cinco comunidades y un índice de Rand
+  ajustado de al menos 0.80, el umbral de acuerdo "bueno" de Steinley (2004).
+- **H3. El resultado se replica.** El criterio de H2 se cumple en al menos el 90%
+  de 100 muestras independientes de 5000 personas.
+
+Los criterios son descriptivos, no tests de significación: con estos tamaños de
+muestra cualquier diferencia sería "significativa". Los umbrales siguen
+convenciones de la literatura; la sección 6 discute qué tan sensibles son las
+conclusiones a esas elecciones.
+
+# Datos
+
+## Paquetes de R
 
 Si falta alguna, instalarla una vez con:
 `install.packages(c("tidyverse", "glasso", "huge", "qgraph", "bootnet", "igraph", "psych", "lavaan", "patchwork"))`
@@ -66,8 +138,6 @@ mapa_calor <- function(M, titulo) {
     coord_fixed() + theme_minimal()
 }
 ```
-
-# 1. Los datos
 
 ## De dónde salen
 
@@ -368,7 +438,7 @@ map_dfr(names(rasgos), function(r) {
 
 ## Correlaciones policóricas
 
-El modelo que usamos más adelante (sección 3) supone que las variables tienen
+El modelo que usamos más adelante (sección 4.2) supone que las variables tienen
 distribución normal. Las respuestas son ordinales (1 a 5), no normales. Por eso
 usamos **correlaciones policóricas**: suponen que detrás de cada respuesta hay una
 variable continua normal que se corta en cinco categorías, y estiman la
@@ -398,7 +468,9 @@ as.data.frame(as.table(R_big5)) |>
         axis.text.y = element_text(size = 6))
 ```
 
-# 2. Correlación contra correlación parcial
+# Métodos
+
+## Correlación contra correlación parcial
 
 Tres variables: `z` es la temperatura del día, `x` las ventas de helado e `y` las
 visitas a la pileta. `x` e `y` no se afectan entre sí: se mueven juntas **solo**
@@ -436,7 +508,7 @@ bind_rows(
   labs(x = NULL, y = NULL) + theme_minimal()
 ```
 
-## En nuestros datos
+### En nuestros datos
 
 Dos ítems de rasgos distintos:
 
@@ -492,7 +564,7 @@ Con tres variables se puede hacer a mano. Con 50, hay que condicionar cada par e
 las otras 48: son 1225 pares. La sección siguiente muestra que la inversa de la
 matriz de covarianza hace todo eso de una vez.
 
-# 3. Modelos gráficos gaussianos
+## Modelos gráficos gaussianos
 
 Si $X \sim N_p(\mu, \Sigma)$, la **matriz de precisión** es $\Theta = \Sigma^{-1}$, y
 
@@ -516,7 +588,7 @@ round(cor(datos3), 2)                          # marginal
 round(precision_a_parcial(solve(cov(datos3))), 2)  # parcial: x–y ≈ 0
 ```
 
-## La conexión con la regresión múltiple
+### La conexión con la regresión múltiple
 
 Cada fila de $\Theta$ es una regresión: si regresamos $X_i$ contra todas las demás,
 
@@ -547,7 +619,7 @@ tibble(item = names(beta_lm), beta_lm, beta_precision) |>
 max(abs(beta_lm - beta_precision))   # diferencia máxima: error de redondeo
 ```
 
-## Una cadena: la precisión es dispersa, la correlación no
+### Una cadena: la precisión es dispersa, la correlación no
 
 Cadena A – B – C – D – E: cada variable depende solo de sus vecinas. La precisión
 tiene ceros fuera de la diagonal vecina; la correlación tiene todo lleno.
@@ -587,7 +659,7 @@ ggplot(tibble(parciales), aes(parciales)) +
 ¿Cuáles de esas son ruido y cuáles son aristas de verdad? Además, si $p$ es grande
 respecto de $n$, $S$ ni siquiera se puede invertir. Ahí entra el Graphical Lasso.
 
-# 4. El Graphical Lasso
+## El Graphical Lasso
 
 Maximiza la log-verosimilitud gaussiana con una penalidad L1 sobre $\Theta$:
 
@@ -613,7 +685,7 @@ Igual que en el Lasso de regresión, λ grande anula más entradas: menos arista
 algoritmo de Friedman, Hastie y Tibshirani (2008) lo resuelve con una serie de
 regresiones Lasso, una por variable, que se repiten hasta converger.
 
-## Una red conocida para verificar el método
+### Una red conocida para verificar el método
 
 Simulamos 50 variables en 5 grupos de 10, parecido a la estructura que esperamos
 en el test: muchas aristas dentro de cada grupo y pocas entre grupos. Como
@@ -646,7 +718,7 @@ c(aristas_verdaderas = sum(red_real$A) / 2,
   pares_posibles     = choose(50, 2))
 ```
 
-## Un λ a mano
+### Un λ a mano
 
 ```{r glasso-un-lambda}
 S_sim <- cor(X_sim)
@@ -655,7 +727,7 @@ ajuste <- glasso(S_sim, rho = 0.1, penalize.diagonal = FALSE)
 sum(ajuste$wi[upper.tri(ajuste$wi)] != 0)   # aristas con λ = 0.1
 ```
 
-## El camino de regularización
+### El camino de regularización
 
 ```{r camino}
 metricas <- function(estimada, verdad) {
@@ -689,7 +761,7 @@ Con λ chico el método encuentra casi todas las aristas verdaderas, pero tambi�
 inventa muchas. Con λ grande casi no inventa, pero pierde aristas verdaderas. No
 hay un λ que gane en las dos cosas: hay que elegir un punto intermedio.
 
-## Elegir λ
+### Elegir λ
 
 Dos criterios habituales:
 
@@ -726,7 +798,7 @@ entre submuestras, y eso la vuelve más conservadora: menos aristas falsas, a
 costa de perder muchas verdaderas. Cuál conviene depende de qué es peor para el
 problema: perderse una relación o inventarla.
 
-## Correlación marginal, red verdadera y red estimada
+### Correlación marginal, red verdadera y red estimada
 
 ```{r tres-redes, fig.width = 12, fig.height = 4.5}
 colores5 <- c("#E69F00", "#56B4E9", "#009E73", "#CC79A7", "#0072B2")
@@ -752,7 +824,7 @@ grupos: variables que no tienen arista directa igual están correlacionadas a
 través de otras. El Graphical Lasso se parece mucho más a la red verdadera. Las
 aristas que inventa suelen ser finitas (pesos chicos).
 
-## Sensibilidad a λ
+### Sensibilidad a λ
 
 La red cambia bastante con λ. Conviene mostrarlo en lugar de presentar un único
 grafo como la verdad.
@@ -773,7 +845,7 @@ Con λ chico la red se llena de aristas; con λ grande quedan solo las más fuer
 los grupos se separan. La estructura de grupos aparece en todos los casos: es el
 resultado más robusto. La cantidad exacta de aristas, en cambio, depende de λ.
 
-## Una red verdadera con la forma de la personalidad
+## Validación con una red con la forma de la personalidad
 
 Los 5 grupos inventados de arriba sirven para ver que el método funciona, pero no
 se parecen a una red real. Con los datos reales no podemos medir aciertos, porque
@@ -844,7 +916,63 @@ también se anima a incluir más aristas dudosas. Con 5000 personas, las aristas
 grandes se recuperan siempre y los pesos estimados se parecen mucho a los
 verdaderos; lo que se pierde son aristas muy chicas.
 
-# 5. Caso real: la red de la personalidad
+## Plan de análisis del caso real
+
+1. **Red.** Correlaciones policóricas entre los 50 ítems de la muestra de 5000
+   personas, y Graphical Lasso con λ elegido por EBIC (γ = 0.5), el valor usual
+   en redes psicológicas (Epskamp y Fried, 2018).
+2. **H1.** Proporción del peso total de la red (suma de los valores absolutos de
+   las aristas) que une ítems del mismo rasgo, comparada con la de la matriz de
+   correlación y con la proporción de pares del mismo rasgo.
+3. **H2.** Detección de comunidades sobre la red y comparación con los rasgos.
+4. **H3.** Repetición de los pasos 1 y 3 en 100 muestras independientes de 5000
+   personas, formadas con los datos que no entraron en la muestra principal.
+5. **Análisis complementarios.** Sensibilidad a γ, red estimada con todos los
+   datos, y estabilidad de las aristas por bootstrap.
+
+### Detección de comunidades
+
+Detección de comunidades (*walktrap*) sobre la red, sin usar los rasgos.
+*Walktrap* agrupa nodos entre los que un paseo al azar por las aristas tiende a
+quedarse "atrapado"; usa los pesos de las aristas y no hay que decirle cuántos
+grupos buscar, así que no le estamos dando la respuesta de antemano.
+
+Este procedimiento (Graphical Lasso + detección de comunidades para descubrir
+las dimensiones de un test) se conoce como **Exploratory Graph Analysis** (EGA;
+Golino y Epskamp, 2017), y Epskamp y Fried (2018) ya estimaron redes de este tipo
+con ítems del Big Five (ver la introducción).
+
+Para comparar las comunidades con los rasgos usamos el **índice de Rand
+ajustado** (Hubert y Arabie, 1985): mira todos los pares de ítems y cuenta en
+cuántos las dos clasificaciones coinciden (los dos juntos o los dos separados),
+corregido para que el azar dé 0. Vale 1 si coinciden perfectamente.
+
+```{r funciones-comunidades}
+# Comunidades de walktrap sobre una red (matriz de pesos)
+comunidades_de <- function(M) {
+  # El algoritmo de glasso puede dejar diferencias numéricas mínimas entre M[i, j]
+  # y M[j, i]: promediamos para que la matriz sea exactamente simétrica.
+  M <- (abs(M) + t(abs(M))) / 2
+  g <- graph_from_adjacency_matrix(M, mode = "undirected",
+                                   weighted = TRUE, diag = FALSE)
+  membership(cluster_walktrap(g))
+}
+
+# Ítems "mal ubicados": su comunidad está formada mayormente por otro rasgo.
+# Pensado para cuando hay 5 comunidades (como en todos nuestros resultados): si un
+# rasgo se partiera en dos o dos rasgos se juntaran, no lo detectaría bien.
+mal_ubicados <- function(comunidad) {
+  rasgo_mayoritario <- tapply(as.character(grupo_item), comunidad,
+                              function(r) names(which.max(table(r))))
+  items[rasgo_mayoritario[as.character(comunidad)] != as.character(grupo_item)]
+}
+
+rand_ajustado <- function(comunidad) {
+  igraph::compare(comunidad, as.integer(grupo_item), method = "adjusted.rand")
+}
+```
+
+# Resultados
 
 ## Estimación de la red
 
@@ -865,7 +993,7 @@ aristas, varias de ellas muy chicas. No es un error: con 5000 casos hay
 información para sostener muchas aristas débiles. Lo tenemos en cuenta al
 interpretar.
 
-**¿Pearson o policóricas?** En las secciones 2 y 3 usamos correlación de Pearson.
+**¿Pearson o policóricas?** En las secciones 4.1 y 4.2 usamos correlación de Pearson.
 Comparamos las dos redes:
 
 ```{r pearson-vs-policorica, eval = hay_datos}
@@ -902,7 +1030,7 @@ rasgos, y la mitad de su peso involucra a neuroticismo. La más fuerte une
 un valor alto es *no* insultar): quien se irrita más, insulta más, aun
 descontando todo lo demás.
 
-## ¿La red se concentra dentro de los rasgos?
+## H1: ¿las dependencias directas se concentran dentro de los rasgos?
 
 Si las aristas se repartieran al azar, ¿qué parte caería dentro de un mismo
 rasgo? De los 1225 pares de ítems, solo 225 (18%) son del mismo rasgo. Medimos
@@ -937,49 +1065,12 @@ muy por encima del 18% que daría el azar. Las aristas entre rasgos no
 desaparecen todas, pero las que quedan son varias veces más chicas que las de
 dentro.
 
-## ¿La red encuentra los cinco rasgos sola?
+## H2: ¿la red recupera los cinco rasgos?
 
-Detección de comunidades (*walktrap*) sobre la red, sin usar los rasgos.
-*Walktrap* agrupa nodos entre los que un paseo al azar por las aristas tiende a
-quedarse "atrapado"; usa los pesos de las aristas y no hay que decirle cuántos
-grupos buscar, así que no le estamos dando la respuesta de antemano.
-
-Este procedimiento (Graphical Lasso + detección de comunidades para descubrir
-las dimensiones de un test) se conoce como **Exploratory Graph Analysis** (EGA;
-Golino y Epskamp, 2017), y Epskamp y Fried (2018) ya estimaron redes de este tipo
-con ítems del Big Five. Lo que agregamos acá es la aplicación a los 50 ítems del
-IPIP con una base de 600 mil personas, que permite replicar el análisis en cien
-muestras independientes y compararlo con la red estimada con todos los datos.
-
-Para comparar las comunidades con los rasgos usamos el **índice de Rand
-ajustado** (Hubert y Arabie, 1985): mira todos los pares de ítems y cuenta en
-cuántos las dos clasificaciones coinciden (los dos juntos o los dos separados),
-corregido para que el azar dé 0. Vale 1 si coinciden perfectamente.
+Comunidades de *walktrap* en la red de la muestra principal, comparadas con
+los rasgos:
 
 ```{r comunidades, eval = hay_datos}
-# Comunidades de walktrap sobre una red (matriz de pesos)
-comunidades_de <- function(M) {
-  # El algoritmo de glasso puede dejar diferencias numéricas mínimas entre M[i, j]
-  # y M[j, i]: promediamos para que la matriz sea exactamente simétrica.
-  M <- (abs(M) + t(abs(M))) / 2
-  g <- graph_from_adjacency_matrix(M, mode = "undirected",
-                                   weighted = TRUE, diag = FALSE)
-  membership(cluster_walktrap(g))
-}
-
-# Ítems "mal ubicados": su comunidad está formada mayormente por otro rasgo.
-# Pensado para cuando hay 5 comunidades (como en todos nuestros resultados): si un
-# rasgo se partiera en dos o dos rasgos se juntaran, no lo detectaría bien.
-mal_ubicados <- function(comunidad) {
-  rasgo_mayoritario <- tapply(as.character(grupo_item), comunidad,
-                              function(r) names(which.max(table(r))))
-  items[rasgo_mayoritario[as.character(comunidad)] != as.character(grupo_item)]
-}
-
-rand_ajustado <- function(comunidad) {
-  igraph::compare(comunidad, as.integer(grupo_item), method = "adjusted.rand")
-}
-
 comunidad_big5 <- comunidades_de(W)
 table(comunidad = comunidad_big5, rasgo = grupo_item)
 rand_ajustado(comunidad_big5)
@@ -989,7 +1080,7 @@ cuestionario |>
   select(item, rasgo, traduccion)
 ```
 
-## Sensibilidad a γ (cuánto se castigan las aristas)
+### Sensibilidad a γ (cuánto se castigan las aristas)
 
 ```{r sensibilidad-big5, eval = hay_datos}
 map_dfr(c(0, 0.25, 0.5, 0.75, 1), function(gam) {
@@ -1003,7 +1094,7 @@ map_dfr(c(0, 0.25, 0.5, 0.75, 1), function(gam) {
 })
 ```
 
-## Replicación en muestras independientes
+## H3: ¿el resultado se replica en muestras independientes?
 
 Un resultado con una sola muestra puede ser casualidad. Como tenemos casi 600 mil
 personas más, repartimos el resto en muestras de 5000 **sin repetir personas** y
@@ -1060,10 +1151,12 @@ tibble(item = unlist(map(replicas, "mal_ubicados"))) |>
   arrange(desc(muestras))
 ```
 
-## Con todos los datos
+## Análisis complementarios
+
+### Con todos los datos
 
 ¿Qué pasa si usamos las ~600 mil personas juntas? Es la red que usamos como
-"verdadera" en la sección 4.
+"verdadera" en la sección 4.4.
 
 ```{r todos-los-datos, eval = hay_datos, warning = TRUE, message = TRUE}
 # Se muestra el aviso de qgraph al re-estimar con todos los datos
@@ -1090,7 +1183,7 @@ existe una arista y pasa a ser **qué tan grande** es: la mayoría de las arista
 son muy chicas, y las grandes (las que superan 0.05 o 0.1) son pocas. Por eso el
 Graphical Lasso es más útil con muestras del tamaño de un estudio típico.
 
-## Estabilidad de las aristas
+### Estabilidad de las aristas
 
 En la muestra principal, ¿qué aristas son confiables? Bootstrap no paramétrico:
 re-muestreamos las 5000 personas con reposición, re-estimamos la red y contamos
@@ -1132,20 +1225,64 @@ intervalos bootstrap de una estimación con Lasso no son tests de significación
 (la penalidad empuja las estimaciones hacia cero), así que no conviene leer "el
 intervalo cruza el cero" como "la arista no existe" (Epskamp et al., 2018).
 
+## Evaluación de las hipótesis
+
+```{r evaluacion-hipotesis, eval = hay_datos}
+prop_pares_mismo_rasgo <- mean(mismo_rasgo[u])   # 225 / 1225
+cumple_h2 <- function(comunidad) {
+  length(unique(comunidad)) == 5 && rand_ajustado(comunidad) >= 0.80
+}
+replicas_que_cumplen <- mean(resumen_replicas$comunidades == 5 &
+                             resumen_replicas$rand_ajustado >= 0.80)
+
+tibble(
+  Hipótesis = c("H1", "H2", "H3"),
+  Criterio = c("Peso dentro del rasgo: Graphical Lasso > correlación marginal y > 18%",
+               "5 comunidades y Rand ajustado ≥ 0.80 en la muestra principal",
+               "Criterio de H2 en ≥ 90% de 100 muestras independientes"),
+  Observado = c(sprintf("%.0f%% (marginal: %.0f%%; azar: %.0f%%)", 100 * peso_dentro(W),
+                        100 * peso_dentro(R_big5), 100 * prop_pares_mismo_rasgo),
+                sprintf("%d comunidades; Rand ajustado = %.2f",
+                        length(unique(comunidad_big5)), rand_ajustado(comunidad_big5)),
+                sprintf("%.0f%% de las muestras", 100 * replicas_que_cumplen)),
+  `¿Se sostiene?` = ifelse(c(peso_dentro(W) > peso_dentro(R_big5) &&
+                               peso_dentro(W) > prop_pares_mismo_rasgo,
+                             cumple_h2(comunidad_big5),
+                             replicas_que_cumplen >= 0.90), "Sí", "No")
+) |>
+  knitr::kable()
+```
+
+# Discusión
+
+Para completar con nuestra interpretación de los resultados. Preguntas guía:
+
+- ¿Qué dice cada hipótesis sobre la pregunta? ¿Qué agrega la red frente a mirar
+  la matriz de correlación?
+- ¿Qué ítems se mueven de rasgo y por qué podría ser (redacción, ítems que miden
+  dos cosas a la vez)?
+- ¿Qué cambia con 600 mil personas? ¿Para qué tamaños de muestra sirve el
+  Graphical Lasso?
+
+**Limitaciones.**
+
+- **Datos ordinales.** Las respuestas van de 1 a 5. Las correlaciones policóricas
+  suponen variables normales de fondo, y la independencia condicional se refiere
+  a esas variables, no a las respuestas observadas.
+- **Muestra auto-seleccionada.** Responde quien entra al sitio y quiere hacer el
+  test, mayoritariamente desde países de habla inglesa. Los resultados no se
+  pueden generalizar a una población definida.
+- **Criterios.** Los umbrales de H2 y H3 (Rand ajustado ≥ 0.80, 90% de las
+  muestras) son convenciones; con umbrales más exigentes (Rand = 1) la
+  replicación es menor (58% de las muestras).
+- **No es una red causal.** Una arista indica una asociación directa, descontando
+  las demás variables, pero no su dirección ni que sea causal.
+
 # Conclusiones
 
-Para completar con los resultados:
+Para completar.
 
-- ¿Cuánto del peso de la red queda dentro de los rasgos, comparado con la
-  correlación marginal y con el 18% del azar?
-- ¿Las comunidades coinciden con los cinco rasgos en la muestra principal? ¿Y en
-  las muestras independientes? ¿Qué ítems se mueven y por qué podría ser
-  (redacción, ítems que miden dos cosas)?
-- ¿Qué cambia con 600 mil personas? ¿Para qué tamaño de muestra sirve el método?
-- Limitaciones: datos ordinales (policóricas), muestra auto-seleccionada de un
-  test online, y una red de correlaciones parciales no es una red causal.
-
-# Uso de inteligencia artificial
+# Uso de inteligencia artificial {-}
 
 Para este trabajo usamos Claude (Anthropic), un asistente de inteligencia
 artificial, como apoyo para buscar el dataset, escribir y revisar el código y
@@ -1153,7 +1290,7 @@ redactar borradores de las explicaciones. Revisamos todo el material y
 verificamos los resultados corriendo el código; la interpretación y las
 conclusiones son del equipo.
 
-# Referencias
+# Referencias {-}
 
 **Método**
 
@@ -1181,6 +1318,8 @@ conclusiones son del equipo.
 - Pons, P. y Latapy, M. (2006). Computing communities in large networks using
   random walks. *Journal of Graph Algorithms and Applications*, 10(2), 191–218.
   (*walktrap*)
+- Steinley, D. (2004). Properties of the Hubert-Arabie adjusted Rand index.
+  *Psychological Methods*, 9(3), 386–396.
 - Hubert, L. y Arabie, P. (1985). Comparing partitions. *Journal of
   Classification*, 2(1), 193–218. (índice de Rand ajustado)
 

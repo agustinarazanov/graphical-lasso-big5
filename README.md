@@ -8,17 +8,19 @@ videos tutoriales sobre el Graphical Lasso, con un caso de aplicación en R.
 
 **Ver el notebook con todos los resultados:** <https://agustinarazanov.github.io/graphical-lasso-big5/graphical_lasso_big5.html>
 
-## Hipótesis
+## Pregunta e hipótesis
 
-Muchas correlaciones entre variables desaparecen al condicionar en el resto.
-Penalizar con L1 la inversa de la matriz de covarianza (Graphical Lasso) separa
-las dependencias directas del ruido, cosa que la matriz de correlación no deja
-ver. En un cuestionario de personalidad, esas dependencias directas deberían
-concentrarse dentro de cada rasgo, aunque el método no sepa nada de los rasgos.
+Una red de correlaciones parciales estimada con Graphical Lasso, sin ninguna
+información sobre los rasgos, ¿recupera la estructura de cinco rasgos del
+cuestionario de personalidad *Big Five* (IPIP, 50 ítems)?
 
-**Caso de aplicación:** con los 50 ítems del test de personalidad *Big Five*, ¿la
-red estimada agrupa los ítems en los cinco rasgos sin que se los indiquemos? ¿Y
-ese resultado se repite en muestras independientes?
+- **H1.** Las dependencias directas se concentran dentro de los rasgos: la red
+  pone dentro de los rasgos más peso que la matriz de correlación y más que el
+  azar.
+- **H2.** Una detección de comunidades sobre la red encuentra cinco grupos que
+  coinciden con los rasgos (índice de Rand ajustado ≥ 0.80).
+- **H3.** El resultado se replica en al menos el 90% de 100 muestras
+  independientes.
 
 ## Videos
 
