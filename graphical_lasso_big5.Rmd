@@ -1,0 +1,1218 @@
+---
+title: "De la matriz de correlación a una red: Graphical Lasso"
+subtitle: "¿Reconstruye una red de ítems los cinco rasgos de personalidad?"
+author: "Florencia y Keila · Enfoque Estadístico del Aprendizaje (EEA) 2026"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+  html_notebook:
+    toc: true
+    toc_float: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(fig.align = "center", fig.width = 7, fig.height = 5,
+                      message = FALSE, warning = FALSE)
+```
+
+**Hipótesis.** Muchas correlaciones entre variables desaparecen al condicionar en
+el resto. Penalizar con L1 la inversa de la matriz de covarianza (la matriz de
+precisión) separa las dependencias **directas** del ruido, cosa que la matriz de
+correlación no deja ver. En un cuestionario de personalidad, esas dependencias
+directas deberían concentrarse dentro de cada rasgo, aunque el método no sepa
+nada de los rasgos.
+
+**Caso real.** 50 ítems del test de personalidad *Big Five* (IPIP-FFM, Open
+Psychometrics), 10 ítems por rasgo. La pregunta: sin decirle nada sobre los rasgos,
+¿la red estimada agrupa los ítems en los cinco rasgos? ¿Y ese resultado se repite
+en muestras independientes?
+
+El notebook sigue el plan de los cuatro videos:
+
+1. Los datos, y correlación contra correlación parcial (secciones 1 y 2).
+2. Modelos gráficos gaussianos y la matriz de precisión (sección 3).
+3. El Graphical Lasso: verosimilitud penalizada, camino de λ y elección de λ
+   (sección 4).
+4. Caso real: la red de la personalidad (sección 5).
+
+Cada idea se muestra primero con datos simulados, donde sabemos la respuesta
+correcta, y después en los datos reales.
+
+# Librerías
+
+Si falta alguna, instalarla una vez con:
+`install.packages(c("tidyverse", "glasso", "huge", "qgraph", "bootnet", "igraph", "psych", "lavaan", "patchwork"))`
+
+```{r librerias}
+library(tidyverse)
+library(glasso)    # algoritmo de Friedman, Hastie y Tibshirani (2008)
+library(huge)      # camino de regularización y selección de λ (EBIC, StARS)
+library(qgraph)    # dibujo de redes, EBICglasso, correlaciones policóricas
+library(bootnet)   # estimación de redes y estabilidad por bootstrap
+library(igraph)    # detección de comunidades
+
+set.seed(2026)
+
+# Calor de matrices con ggplot, usado en varias secciones
+mapa_calor <- function(M, titulo) {
+  as.data.frame(as.table(M)) |>
+    ggplot(aes(Var2, fct_rev(Var1), fill = Freq)) +
+    geom_tile(color = "white") +
+    geom_text(aes(label = ifelse(abs(Freq) < 0.005, "0", sprintf("%.2f", Freq))), size = 3) +
+    scale_fill_gradient2(low = "#2166AC", mid = "white", high = "#B2182B", limits = c(-1, 1)) +
+    labs(title = titulo, x = NULL, y = NULL, fill = NULL) +
+    coord_fixed() + theme_minimal()
+}
+```
+
+# 1. Los datos
+
+## De dónde salen
+
+Usamos el dataset de Kaggle
+[Big Five Personality Test](https://www.kaggle.com/datasets/tunguz/big-five-personality-test).
+Lo recolectó **Open Psychometrics** entre 2016 y 2018 con un test de personalidad
+online, abierto a cualquiera. Al empezar se avisaba que las respuestas se
+guardarían para investigación, y el dataset incluye solo a quienes al final
+confirmaron que habían respondido con sinceridad y que se podían usar sus datos.
+Son algo más de **un millón de respuestas**.
+
+El siguiente bloque baja los datos de la API de Kaggle la primera vez que se corre
+el notebook (unos 160 MB comprimidos) y los descomprime en `data/`. Las veces
+siguientes encuentra el archivo y no baja nada.
+
+Hoy Kaggle deja bajar este dataset público sin cuenta. Si en algún momento pide
+autenticación, el bloque usa un token de Kaggle (*Settings → API*) guardado en la
+variable de entorno `KAGGLE_API_TOKEN` o en el archivo `~/.kaggle/access_token`.
+
+```{r archivo, message = TRUE}
+buscar_archivo <- function() {
+  list.files("data", pattern = "^data-final\\.csv$",
+             recursive = TRUE, full.names = TRUE)[1]
+}
+
+bajar_de_kaggle <- function(dataset, destino = "data") {
+  dir.create(destino, showWarnings = FALSE)
+  zip <- file.path(destino, "descarga.zip")
+  url <- paste0("https://www.kaggle.com/api/v1/datasets/download/", dataset)
+
+  # Token opcional: variable de entorno o archivo de la CLI de Kaggle
+  token <- Sys.getenv("KAGGLE_API_TOKEN")
+  carpeta_usuario <- Sys.getenv(if (.Platform$OS.type == "windows") "USERPROFILE" else "HOME")
+  archivo_token <- file.path(carpeta_usuario, ".kaggle", "access_token")
+  if (token == "" && file.exists(archivo_token)) token <- trimws(readLines(archivo_token, n = 1))
+
+  h <- curl::new_handle(followlocation = TRUE)
+  if (token != "") curl::handle_setheaders(h, Authorization = paste("Bearer", token))
+
+  message("Bajando ", dataset, " de Kaggle...")
+  # La barra de progreso solo se muestra al correr en RStudio, no en el HTML
+  curl::curl_download(url, zip, handle = h, quiet = !interactive())
+  unzip(zip, exdir = destino)
+  file.remove(zip)
+}
+
+archivo <- buscar_archivo()
+if (is.na(archivo)) {
+  tryCatch(bajar_de_kaggle("tunguz/big-five-personality-test"),
+           error = function(e) message("No se pudo bajar: ", conditionMessage(e)))
+  archivo <- buscar_archivo()
+}
+hay_datos <- !is.na(archivo)
+if (!hay_datos) message("Falta data-final.csv: bajarlo a mano desde Kaggle a la carpeta data/.")
+archivo
+```
+
+## El cuestionario
+
+El test es el **IPIP Big-Five Factor Markers** (Goldberg, 1999; Goldberg et al., 2006): 50 frases, 10 por
+cada uno de los cinco grandes rasgos de personalidad. Cada persona indica cuánto la
+describe cada frase en una escala de **1 (en desacuerdo) a 5 (de acuerdo)**, con
+3 = neutral. Las 50 frases aparecían en una sola página, intercaladas (EXT1, AGR1,
+CSN1, EST1, OPN1, EXT2, …), así que nadie respondía un rasgo "en bloque".
+
+Los cinco rasgos:
+
+- **Extraversión (EXT):** sociabilidad, buscar la compañía y la atención de otros.
+- **Neuroticismo (EST):** tendencia al estrés, la preocupación y los cambios de
+  humor. Ojo: aunque el código dice EST (*emotional stability*), en este dataset un
+  puntaje alto es **menos** estable.
+- **Amabilidad (AGR):** interés y empatía por los demás.
+- **Responsabilidad (CSN):** orden, planificación, cumplir con las obligaciones.
+- **Apertura (OPN):** imaginación, curiosidad intelectual, gusto por las ideas.
+
+Algunas frases están redactadas **al revés** del rasgo (por ejemplo, "No hablo
+mucho" mide extraversión, pero estar de acuerdo indica *menos* extraversión). Están
+marcadas en la tabla y las invertimos más abajo.
+
+```{r cuestionario}
+rasgos <- c(EXT = "Extraversión", EST = "Neuroticismo", AGR = "Amabilidad",
+            CSN = "Responsabilidad", OPN = "Apertura")
+
+# Texto original de codebook.txt (en inglés) y traducción propia
+cuestionario <- tribble(
+  ~item,   ~texto_original,                                          ~traduccion,                                         ~invertido,
+  "EXT1",  "I am the life of the party.",                             "Soy el alma de la fiesta.",                          FALSE,
+  "EXT2",  "I don't talk a lot.",                                     "No hablo mucho.",                                    TRUE,
+  "EXT3",  "I feel comfortable around people.",                       "Me siento cómodo/a con gente.",                      FALSE,
+  "EXT4",  "I keep in the background.",                               "Me quedo en segundo plano.",                         TRUE,
+  "EXT5",  "I start conversations.",                                  "Empiezo conversaciones.",                            FALSE,
+  "EXT6",  "I have little to say.",                                   "Tengo poco para decir.",                             TRUE,
+  "EXT7",  "I talk to a lot of different people at parties.",         "En las fiestas hablo con mucha gente distinta.",     FALSE,
+  "EXT8",  "I don't like to draw attention to myself.",               "No me gusta llamar la atención.",                    TRUE,
+  "EXT9",  "I don't mind being the center of attention.",             "No me molesta ser el centro de atención.",           FALSE,
+  "EXT10", "I am quiet around strangers.",                            "Soy callado/a con desconocidos.",                    TRUE,
+  "EST1",  "I get stressed out easily.",                              "Me estreso con facilidad.",                          FALSE,
+  "EST2",  "I am relaxed most of the time.",                          "Estoy relajado/a la mayor parte del tiempo.",        TRUE,
+  "EST3",  "I worry about things.",                                   "Me preocupo por las cosas.",                         FALSE,
+  "EST4",  "I seldom feel blue.",                                     "Rara vez me siento triste.",                         TRUE,
+  "EST5",  "I am easily disturbed.",                                  "Me perturbo fácilmente.",                            FALSE,
+  "EST6",  "I get upset easily.",                                     "Me altero fácilmente.",                              FALSE,
+  "EST7",  "I change my mood a lot.",                                 "Cambio mucho de humor.",                             FALSE,
+  "EST8",  "I have frequent mood swings.",                            "Tengo cambios de humor frecuentes.",                 FALSE,
+  "EST9",  "I get irritated easily.",                                 "Me irrito fácilmente.",                              FALSE,
+  "EST10", "I often feel blue.",                                      "Seguido me siento triste.",                          FALSE,
+  "AGR1",  "I feel little concern for others.",                       "Me preocupan poco los demás.",                       TRUE,
+  "AGR2",  "I am interested in people.",                              "Me interesa la gente.",                              FALSE,
+  "AGR3",  "I insult people.",                                        "Insulto a la gente.",                                TRUE,
+  "AGR4",  "I sympathize with others' feelings.",                     "Me identifico con lo que sienten los demás.",        FALSE,
+  "AGR5",  "I am not interested in other people's problems.",         "No me interesan los problemas de los demás.",        TRUE,
+  "AGR6",  "I have a soft heart.",                                    "Soy de corazón blando.",                             FALSE,
+  "AGR7",  "I am not really interested in others.",                   "Los demás no me interesan demasiado.",               TRUE,
+  "AGR8",  "I take time out for others.",                             "Me hago tiempo para los demás.",                     FALSE,
+  "AGR9",  "I feel others' emotions.",                                "Siento las emociones de los demás.",                 FALSE,
+  "AGR10", "I make people feel at ease.",                             "Hago que la gente se sienta cómoda.",                FALSE,
+  "CSN1",  "I am always prepared.",                                   "Siempre estoy preparado/a.",                         FALSE,
+  "CSN2",  "I leave my belongings around.",                           "Dejo mis cosas tiradas.",                            TRUE,
+  "CSN3",  "I pay attention to details.",                             "Presto atención a los detalles.",                    FALSE,
+  "CSN4",  "I make a mess of things.",                                "Arruino las cosas.",                                 TRUE,
+  "CSN5",  "I get chores done right away.",                           "Hago las tareas enseguida.",                         FALSE,
+  "CSN6",  "I often forget to put things back in their proper place.","Seguido me olvido de guardar las cosas en su lugar.", TRUE,
+  "CSN7",  "I like order.",                                           "Me gusta el orden.",                                 FALSE,
+  "CSN8",  "I shirk my duties.",                                      "Evito mis obligaciones.",                            TRUE,
+  "CSN9",  "I follow a schedule.",                                    "Sigo un cronograma.",                                FALSE,
+  "CSN10", "I am exacting in my work.",                               "Soy exigente con mi trabajo.",                       FALSE,
+  "OPN1",  "I have a rich vocabulary.",                               "Tengo un vocabulario rico.",                         FALSE,
+  "OPN2",  "I have difficulty understanding abstract ideas.",         "Me cuesta entender ideas abstractas.",               TRUE,
+  "OPN3",  "I have a vivid imagination.",                             "Tengo una imaginación vívida.",                      FALSE,
+  "OPN4",  "I am not interested in abstract ideas.",                  "No me interesan las ideas abstractas.",              TRUE,
+  "OPN5",  "I have excellent ideas.",                                 "Tengo ideas excelentes.",                            FALSE,
+  "OPN6",  "I do not have a good imagination.",                       "No tengo buena imaginación.",                        TRUE,
+  "OPN7",  "I am quick to understand things.",                        "Entiendo las cosas rápido.",                         FALSE,
+  "OPN8",  "I use difficult words.",                                  "Uso palabras difíciles.",                            FALSE,
+  "OPN9",  "I spend time reflecting on things.",                      "Dedico tiempo a reflexionar.",                       FALSE,
+  "OPN10", "I am full of ideas.",                                     "Estoy lleno/a de ideas.",                            FALSE
+) |>
+  mutate(rasgo = factor(rasgos[substr(item, 1, 3)], levels = rasgos), .after = item)
+
+items      <- cuestionario$item
+invertidos <- cuestionario$item[cuestionario$invertido]
+grupo_item <- cuestionario$rasgo
+u <- upper.tri(diag(length(items)))   # los 1225 pares de ítems (triángulo superior)
+
+knitr::kable(cuestionario |> select(item, rasgo, traduccion, invertido),
+             col.names = c("Ítem", "Rasgo", "Frase (traducción)", "Invertido"))
+```
+
+## Qué columnas usamos
+
+El archivo tiene 110 columnas. Usamos solo:
+
+- Las **50 respuestas** (`EXT1` … `OPN10`): son las variables de la red.
+- **`IPC`**: cuántas respuestas hay desde la misma dirección IP. Sirve para limpiar.
+- **`country`**: país estimado a partir de la IP (no se preguntó). Solo para
+  describir la muestra.
+
+Dejamos afuera el tiempo que tardó cada persona en cada ítem (`*_E`), el tamaño de
+pantalla y la ubicación aproximada: no hacen a la pregunta. El propio
+`codebook.txt` advierte que la latitud y longitud tienen mucho error.
+
+```{r leer, eval = hay_datos}
+crudo <- read_tsv(archivo, col_select = all_of(c(items, "IPC", "country")),
+                  na = c("", "NA", "NULL"), show_col_types = FALSE)
+dim(crudo)
+```
+
+## Limpieza
+
+1. **`IPC == 1`**: una sola respuesta desde esa IP. Varias respuestas desde la
+   misma IP pueden ser la misma persona repitiendo el test (o una red compartida,
+   como una universidad). Es el filtro que recomienda el propio dataset.
+2. **Los 50 ítems respondidos**: en el archivo, 0 significa "sin respuesta".
+3. **Sin respuestas idénticas en los 50 ítems** (por ejemplo, todo 3): quien
+   responde así probablemente no leyó las preguntas, y esas filas no aportan
+   información sobre cómo se relacionan los ítems.
+
+Después de limpiar quedan unas 600 mil personas. **El análisis principal usa una
+muestra aleatoria de 5000**, por dos razones:
+
+- **Es el tamaño de un estudio típico**, que es para lo que está pensado el
+  método. Con 5000 casos, muchas correlaciones parciales chicas no se distinguen
+  del ruido, y el Graphical Lasso tiene que decidir cuáles conservar. Con 600 mil,
+  hasta una correlación parcial de 0.01 es claramente distinta de cero, así que
+  casi no hay nada para descartar: lo mostramos en la sección 5.
+- **El resto de los datos sirve para replicar.** Las personas que no entran en la
+  muestra se reparten en muestras independientes de 5000, y en la sección 5
+  repetimos el análisis en cada una para ver si el resultado se sostiene.
+
+```{r limpiar, eval = hay_datos}
+n_muestra <- 5000
+
+ip_unica <- crudo |> filter(IPC == 1)
+completo <- ip_unica |>
+  filter(if_all(all_of(items), ~ !is.na(.x) & .x %in% 1:5))
+# Respuestas idénticas: todos los ítems iguales al primero
+respuestas <- as.matrix(completo[items])
+todas_iguales <- rowSums(respuestas != respuestas[, 1]) == 0
+limpio   <- completo |>
+  filter(!todas_iguales) |>
+  mutate(id = row_number())   # identificador, para separar la muestra del resto
+
+tibble(paso = c("Respuestas en el archivo", "Una sola respuesta por IP",
+                "Con los 50 ítems respondidos", "Sin respuestas idénticas",
+                "Muestra para el análisis principal"),
+       personas = c(nrow(crudo), nrow(ip_unica), nrow(completo), nrow(limpio),
+                    n_muestra)) |>
+  knitr::kable(format.args = list(big.mark = "."))
+
+# Semilla propia: la muestra es siempre la misma, sin importar qué se corrió antes
+set.seed(2026)
+muestra <- slice_sample(limpio, n = n_muestra)   # respuestas originales
+```
+
+## ¿Quiénes respondieron?
+
+No es una muestra representativa de ninguna población: responde quien entra al
+sitio y quiere hacer el test. La mayoría viene de países de habla inglesa.
+
+```{r paises, eval = hay_datos, fig.height = 3.5}
+muestra |>
+  mutate(country = fct_lump_n(fct_infreq(replace_na(country, "NONE")), 10,
+                              other_level = "Otros")) |>
+  count(country) |>
+  mutate(prop = n / sum(n)) |>
+  ggplot(aes(prop, fct_rev(country))) +
+  geom_col(fill = "#0072B2") +
+  scale_x_continuous(labels = scales::percent) +
+  labs(x = "Proporción de la muestra", y = "País (estimado por IP)",
+       title = "Los 10 países con más respuestas en la muestra") +
+  theme_minimal()
+```
+
+## Cómo se distribuyen las respuestas
+
+Cada barra es un ítem y los colores muestran qué proporción eligió cada valor de 1
+a 5 (respuestas originales, antes de invertir). Dos cosas para notar: las variables
+toman **solo cinco valores**, y muchas están corridas hacia un extremo. No son
+normales: eso lo resolvemos más abajo con correlaciones policóricas.
+
+```{r likert, eval = hay_datos, fig.height = 9}
+muestra |>
+  select(all_of(items)) |>
+  pivot_longer(everything(), names_to = "item", values_to = "respuesta") |>
+  left_join(cuestionario |> select(item, rasgo), by = "item") |>
+  mutate(item = factor(item, levels = rev(items)),
+         respuesta = factor(respuesta, levels = 5:1)) |>
+  ggplot(aes(y = item, fill = respuesta)) +
+  geom_bar(position = "fill", width = 0.8) +
+  facet_wrap(~rasgo, scales = "free_y", ncol = 2) +
+  scale_fill_manual(values = c("1" = "#B2182B", "2" = "#EF8A62", "3" = "#D9D9D9",
+                               "4" = "#67A9CF", "5" = "#2166AC"),
+                    breaks = as.character(1:5),
+                    labels = c("1 En desacuerdo", "2", "3 Neutral", "4", "5 De acuerdo")) +
+  scale_x_continuous(labels = scales::percent) +
+  labs(x = NULL, y = NULL, fill = "Respuesta") +
+  theme_minimal() + theme(legend.position = "bottom")
+```
+
+## Ítems invertidos
+
+Invertimos los ítems redactados al revés (6 − x) para que en todos los ítems de un
+rasgo un valor alto signifique "más" de ese rasgo. Esto no cambia la red, solo el
+signo de algunas aristas, pero hace que el gráfico se lea más fácil.
+
+```{r invertir, eval = hay_datos}
+# Se arman en un solo paso desde las respuestas originales: correr este bloque
+# dos veces da lo mismo (no se invierten dos veces).
+invertir_items <- function(datos) {
+  datos |> select(all_of(items)) |> mutate(across(all_of(invertidos), ~ 6 - .x))
+}
+big5  <- invertir_items(muestra)                                   # análisis principal
+resto <- invertir_items(limpio |> filter(!id %in% muestra$id))     # para replicar (sección 5)
+
+# Verificación: después de invertir, cada ítem debería correlacionar
+# positivamente con la suma de los otros 9 ítems de su rasgo.
+correlacion_item_resto <- map_dfr(names(rasgos), function(r) {
+  cols <- items[startsWith(items, r)]
+  total <- rowSums(big5[cols])
+  tibble(item = cols,
+         r_item_resto = map_dbl(cols, ~ cor(big5[[.x]], total - big5[[.x]])))
+})
+correlacion_item_resto |> arrange(r_item_resto) |> head(5)   # las más bajas
+```
+
+Con todos los ítems apuntando igual podemos medir la **consistencia interna** de
+cada rasgo con el alfa de Cronbach (de 0 a 1; arriba de 0.8 se considera buena).
+Si los ítems de un rasgo se mueven juntos, es esperable que formen un grupo en la
+red.
+
+```{r alfa, eval = hay_datos}
+map_dfr(names(rasgos), function(r) {
+  cols <- items[startsWith(items, r)]
+  tibble(rasgo = rasgos[[r]],
+         alfa_cronbach = psych::alpha(big5[cols])$total$raw_alpha)
+}) |> mutate(alfa_cronbach = round(alfa_cronbach, 2))
+```
+
+## Correlaciones policóricas
+
+El modelo que usamos más adelante (sección 3) supone que las variables tienen
+distribución normal. Las respuestas son ordinales (1 a 5), no normales. Por eso
+usamos **correlaciones policóricas**: suponen que detrás de cada respuesta hay una
+variable continua normal que se corta en cinco categorías, y estiman la
+correlación entre esas variables de fondo. `cor_auto` las calcula
+automáticamente.
+
+```{r correlaciones, eval = hay_datos}
+R_big5 <- cor_auto(big5, verbose = FALSE)
+```
+
+La matriz de correlación, con los ítems ordenados por rasgo. Se ven cinco bloques
+sobre la diagonal, pero también muchas correlaciones fuera de los bloques: con
+esto solo no sabemos cuáles son dependencias directas.
+
+```{r mapa-correlaciones, eval = hay_datos, fig.width = 7.5, fig.height = 7}
+as.data.frame(as.table(R_big5)) |>
+  mutate(Var1 = factor(Var1, levels = items), Var2 = factor(Var2, levels = items)) |>
+  ggplot(aes(Var2, fct_rev(Var1), fill = Freq)) +
+  geom_tile() +
+  scale_fill_gradient2(low = "#2166AC", mid = "white", high = "#B2182B",
+                       limits = c(-1, 1)) +
+  geom_hline(yintercept = seq(10.5, 40.5, 10), color = "grey40") +
+  geom_vline(xintercept = seq(10.5, 40.5, 10), color = "grey40") +
+  labs(x = NULL, y = NULL, fill = "r policórica") +
+  coord_fixed() + theme_minimal() +
+  theme(axis.text.x = element_text(angle = 90, size = 6),
+        axis.text.y = element_text(size = 6))
+```
+
+# 2. Correlación contra correlación parcial
+
+Tres variables: `z` es la temperatura del día, `x` las ventas de helado e `y` las
+visitas a la pileta. `x` e `y` no se afectan entre sí: se mueven juntas **solo**
+porque las dos dependen de `z`.
+
+```{r sim-tres}
+set.seed(2026)   # cada simulación tiene su semilla: da lo mismo en qué orden se corra
+n <- 1000
+z <- rnorm(n)
+x <- 0.8 * z + rnorm(n, sd = 0.6)
+y <- 0.8 * z + rnorm(n, sd = 0.6)
+
+cor(x, y)   # correlación marginal: alta
+```
+
+La correlación **parcial** entre `x` e `y` dado `z` es la correlación entre lo que
+queda de cada una después de sacarle el efecto de `z` (los residuos de regresarlas
+contra `z`).
+
+```{r parcial-residuos}
+rx <- resid(lm(x ~ z))
+ry <- resid(lm(y ~ z))
+cor(rx, ry)  # correlación parcial: cerca de 0
+```
+
+```{r grafico-parcial, fig.height = 3.5}
+bind_rows(
+  tibble(eje_x = x,  eje_y = y,  panel = "Marginal: x contra y"),
+  tibble(eje_x = rx, eje_y = ry, panel = "Parcial: residuos de x y de y dado z")
+) |>
+  ggplot(aes(eje_x, eje_y)) +
+  geom_point(alpha = 0.25) +
+  geom_smooth(method = "lm", se = FALSE, color = "#B2182B") +
+  facet_wrap(~panel, scales = "free") +
+  labs(x = NULL, y = NULL) + theme_minimal()
+```
+
+## En nuestros datos
+
+Dos ítems de rasgos distintos:
+
+- `EXT1` "Soy el alma de la fiesta" (extraversión)
+- `AGR2` "Me interesa la gente" (amabilidad)
+
+Están correlacionados: quien se siente el alma de la fiesta tiende a decir que le
+interesa la gente. ¿Es una relación directa, o pasa por otra cosa? Un candidato:
+`EXT7` "En las fiestas hablo con mucha gente distinta", que se relaciona con los dos.
+
+Acá usamos correlación de Pearson y regresión lineal, igual que en la simulación,
+para que el cálculo sea el mismo. En la sección 5 la red se estima con
+correlaciones policóricas, que son más adecuadas para respuestas de 1 a 5; ahí
+mostramos que las dos dan prácticamente la misma red.
+
+```{r parcial-real, eval = hay_datos}
+# 1) Correlación marginal
+r_marginal <- cor(big5$EXT1, big5$AGR2)
+
+# 2) Parcial dado EXT7: correlación de los residuos de regresar cada uno contra EXT7
+r_dado_ext7 <- cor(resid(lm(EXT1 ~ EXT7, data = big5)),
+                   resid(lm(AGR2 ~ EXT7, data = big5)))
+
+# 3) Parcial dado los otros 48 ítems: lo mismo, pero regresando contra todos
+otros_48 <- big5 |> select(-EXT1, -AGR2)
+r_dado_resto <- cor(resid(lm(big5$EXT1 ~ ., data = otros_48)),
+                    resid(lm(big5$AGR2 ~ ., data = otros_48)))
+
+parcial_real <- tibble(
+  condicionando_en = factor(c("Nada (marginal)", "EXT7", "Los otros 48 ítems"),
+                            levels = c("Nada (marginal)", "EXT7", "Los otros 48 ítems")),
+  correlacion = c(r_marginal, r_dado_ext7, r_dado_resto)
+)
+parcial_real |> mutate(correlacion = round(correlacion, 3))
+```
+
+```{r parcial-real-grafico, eval = hay_datos, fig.height = 3}
+ggplot(parcial_real, aes(correlacion, fct_rev(condicionando_en))) +
+  geom_col(fill = "#0072B2", width = 0.6) +
+  geom_text(aes(label = sprintf("%.2f", correlacion)), hjust = -0.2) +
+  scale_x_continuous(limits = c(0, 0.32)) +
+  labs(x = "Correlación entre EXT1 y AGR2", y = "Condicionando en",
+       title = "\"Alma de la fiesta\" e \"interés por la gente\"") +
+  theme_minimal()
+```
+
+Al condicionar en un solo ítem, la correlación baja a menos de la mitad. Al
+condicionar en todos los demás, prácticamente desaparece: los dos ítems no se
+relacionan **directamente**, sino a través del resto de la personalidad. En la red
+de la sección 5, la arista entre ellos es prácticamente cero.
+
+Con tres variables se puede hacer a mano. Con 50, hay que condicionar cada par en
+las otras 48: son 1225 pares. La sección siguiente muestra que la inversa de la
+matriz de covarianza hace todo eso de una vez.
+
+# 3. Modelos gráficos gaussianos
+
+Si $X \sim N_p(\mu, \Sigma)$, la **matriz de precisión** es $\Theta = \Sigma^{-1}$, y
+
+$$
+\rho_{ij \mid \text{resto}} = -\frac{\Theta_{ij}}{\sqrt{\Theta_{ii}\,\Theta_{jj}}}
+\qquad\Longrightarrow\qquad
+\Theta_{ij} = 0 \iff X_i \perp X_j \mid \text{resto}.
+$$
+
+El grafo tiene una arista entre $i$ y $j$ cuando $\Theta_{ij} \neq 0$.
+
+```{r parcial-precision}
+precision_a_parcial <- function(Theta) {
+  P <- -cov2cor(Theta)
+  diag(P) <- 1
+  P
+}
+
+datos3 <- cbind(x = x, y = y, z = z)
+round(cor(datos3), 2)                          # marginal
+round(precision_a_parcial(solve(cov(datos3))), 2)  # parcial: x–y ≈ 0
+```
+
+## La conexión con la regresión múltiple
+
+Cada fila de $\Theta$ es una regresión: si regresamos $X_i$ contra todas las demás,
+
+$$
+\beta_{ij} = -\frac{\Theta_{ij}}{\Theta_{ii}}.
+$$
+
+Un cero en $\Theta$ es un coeficiente cero en esa regresión. Por eso el Lasso, que
+anula coeficientes, sirve para anular aristas.
+
+Lo comprobamos con los datos reales: regresamos `AGR2` ("Me interesa la gente")
+contra los otros 49 ítems y comparamos los coeficientes con los que salen de la
+matriz de precisión. No hace falta ajustar ninguna regresión para obtenerlos.
+
+```{r precision-regresion, eval = hay_datos}
+# Coeficientes de la regresión lineal múltiple
+regresion_agr2 <- lm(AGR2 ~ ., data = big5)
+beta_lm <- coef(regresion_agr2)[-1]            # sin el intercepto
+
+# Los mismos coeficientes, calculados desde la matriz de precisión
+Theta_big5 <- solve(cov(big5))
+beta_precision <- -Theta_big5["AGR2", names(beta_lm)] / Theta_big5["AGR2", "AGR2"]
+
+tibble(item = names(beta_lm), beta_lm, beta_precision) |>
+  arrange(desc(abs(beta_lm))) |>
+  head(6)
+
+max(abs(beta_lm - beta_precision))   # diferencia máxima: error de redondeo
+```
+
+## Una cadena: la precisión es dispersa, la correlación no
+
+Cadena A – B – C – D – E: cada variable depende solo de sus vecinas. La precisión
+tiene ceros fuera de la diagonal vecina; la correlación tiene todo lleno.
+
+```{r cadena, fig.width = 10, fig.height = 4}
+p_cad <- 5
+Theta_cad <- diag(p_cad)
+for (i in 1:(p_cad - 1)) Theta_cad[i, i + 1] <- Theta_cad[i + 1, i] <- -0.45
+dimnames(Theta_cad) <- list(LETTERS[1:p_cad], LETTERS[1:p_cad])
+Sigma_cad <- cov2cor(solve(Theta_cad))
+
+patchwork_ok <- requireNamespace("patchwork", quietly = TRUE)
+g1 <- mapa_calor(Sigma_cad, "Correlación marginal")
+g2 <- mapa_calor(precision_a_parcial(Theta_cad), "Correlación parcial")
+if (patchwork_ok) patchwork::wrap_plots(g1, g2) else { print(g1); print(g2) }
+```
+
+Con datos, la precisión estimada **nunca** tiene ceros exactos: por ruido, todas
+las parciales son un poco distintas de cero. En los datos reales, de las 1225
+correlaciones parciales ninguna es cero, aunque la mayoría son muy chicas:
+
+```{r parciales-reales, eval = hay_datos, fig.height = 3.5}
+P_big5 <- precision_a_parcial(solve(R_big5))
+parciales <- P_big5[upper.tri(P_big5)]
+
+c(pares = length(parciales),
+  exactamente_cero = sum(parciales == 0),
+  menores_a_0.05 = sum(abs(parciales) < 0.05))
+
+ggplot(tibble(parciales), aes(parciales)) +
+  geom_histogram(binwidth = 0.01, fill = "#0072B2") +
+  labs(x = "Correlación parcial (dado el resto)", y = "Pares de ítems",
+       title = "Muchas parciales cerca de cero, pero ninguna igual a cero") +
+  theme_minimal()
+```
+
+¿Cuáles de esas son ruido y cuáles son aristas de verdad? Además, si $p$ es grande
+respecto de $n$, $S$ ni siquiera se puede invertir. Ahí entra el Graphical Lasso.
+
+# 4. El Graphical Lasso
+
+Maximiza la log-verosimilitud gaussiana con una penalidad L1 sobre $\Theta$:
+
+$$
+\hat\Theta = \arg\max_{\Theta \succ 0}\;
+\log\det\Theta - \operatorname{tr}(S\Theta) - \lambda \sum_{i \neq j} |\Theta_{ij}|.
+$$
+
+Cada término, en palabras:
+
+- $\log\det\Theta - \operatorname{tr}(S\Theta)$ es la **log-verosimilitud** de la
+  normal multivariada (sin constantes): qué tan bien explica $\Theta$ los datos,
+  resumidos en la matriz de covarianza muestral $S$. ($\operatorname{tr}$ es la
+  traza, la suma de la diagonal.) Sin penalidad, el máximo es $\hat\Theta = S^{-1}$.
+- $\lambda \sum_{i \neq j} |\Theta_{ij}|$ es la **penalidad L1**, la misma idea del
+  Lasso de regresión: castiga los valores absolutos fuera de la diagonal, y eso
+  hace que muchos queden exactamente en cero.
+- $\Theta \succ 0$ pide que $\Theta$ sea **definida positiva**: la condición para
+  que sea una matriz de precisión válida (todas las varianzas positivas, para
+  cualquier combinación de las variables).
+
+Igual que en el Lasso de regresión, λ grande anula más entradas: menos aristas. El
+algoritmo de Friedman, Hastie y Tibshirani (2008) lo resuelve con una serie de
+regresiones Lasso, una por variable, que se repiten hasta converger.
+
+## Una red conocida para verificar el método
+
+Simulamos 50 variables en 5 grupos de 10, parecido a la estructura que esperamos
+en el test: muchas aristas dentro de cada grupo y pocas entre grupos. Como
+conocemos la red verdadera, podemos contar cuántas aristas acierta el método.
+
+```{r sim-red}
+simular_red <- function(p = 50, g = 5, prob_dentro = 0.5, prob_entre = 0.01,
+                        peso = 0.2) {
+  grupo <- rep(seq_len(g), each = p / g)
+  misma <- outer(grupo, grupo, "==")
+  A <- matrix(0, p, p)
+  u <- upper.tri(A)
+  A[u] <- rbinom(sum(u), 1, ifelse(misma[u], prob_dentro, prob_entre))
+  A <- A + t(A)
+  Theta <- diag(p) - peso * A
+  # Theta tiene que ser definida positiva (todos sus autovalores > 0) para ser
+  # una matriz de precisión válida. Si no lo es, se agranda la diagonal.
+  min_ev <- min(eigen(Theta, symmetric = TRUE, only.values = TRUE)$values)
+  if (min_ev < 0.1) Theta <- Theta + diag(0.1 - min_ev, p)
+  list(Theta = Theta, Sigma = solve(Theta), A = A, grupo = grupo)
+}
+
+set.seed(2026)
+red_real <- simular_red()
+n_sim <- 500
+X_sim <- MASS::mvrnorm(n_sim, mu = rep(0, 50), Sigma = red_real$Sigma)
+colnames(X_sim) <- paste0("V", 1:50)
+
+c(aristas_verdaderas = sum(red_real$A) / 2,
+  pares_posibles     = choose(50, 2))
+```
+
+## Un λ a mano
+
+```{r glasso-un-lambda}
+S_sim <- cor(X_sim)
+# penalize.diagonal = FALSE: solo se penaliza fuera de la diagonal, como en la fórmula
+ajuste <- glasso(S_sim, rho = 0.1, penalize.diagonal = FALSE)
+sum(ajuste$wi[upper.tri(ajuste$wi)] != 0)   # aristas con λ = 0.1
+```
+
+## El camino de regularización
+
+```{r camino}
+metricas <- function(estimada, verdad) {
+  u <- upper.tri(verdad)
+  e <- estimada[u] != 0
+  v <- verdad[u] != 0
+  c(aristas = sum(e),
+    sensibilidad = sum(e & v) / sum(v),          # de las verdaderas, cuántas encuentra
+    falsos_pos   = sum(e & !v) / sum(!v),        # de los pares sin arista, a cuántos les inventa una
+    falsas_entre_elegidas = if (sum(e) > 0) sum(e & !v) / sum(e) else 0)  # de las que elige, cuántas son falsas
+}
+
+camino <- huge(X_sim, method = "glasso", nlambda = 30,
+               lambda.min.ratio = 0.02, verbose = FALSE)
+
+tabla_camino <- map2_dfr(camino$path, camino$lambda, function(adj, lam) {
+  c(lambda = lam, metricas(as.matrix(adj), red_real$A))
+})
+
+tabla_camino |>
+  pivot_longer(c(sensibilidad, falsos_pos), names_to = "metrica") |>
+  ggplot(aes(lambda, value, color = metrica)) +
+  geom_line(linewidth = 1) +
+  scale_x_log10() +
+  labs(x = "λ (escala log)", y = "Proporción",
+       title = "Al subir λ se pierden aristas falsas... y también verdaderas") +
+  theme_minimal()
+```
+
+Con λ chico el método encuentra casi todas las aristas verdaderas, pero también
+inventa muchas. Con λ grande casi no inventa, pero pierde aristas verdaderas. No
+hay un λ que gane en las dos cosas: hay que elegir un punto intermedio.
+
+## Elegir λ
+
+Dos criterios habituales:
+
+- **EBIC** (BIC extendido): verosimilitud menos una penalidad por cantidad de
+  aristas. El parámetro γ ∈ [0, 1] controla cuánto se castigan las aristas: γ = 0
+  es el BIC común; γ = 0.5 es lo usual en redes psicológicas.
+- **StARS**: elige el λ más chico para el cual la red es estable al re-muestrear.
+
+$$
+\text{EBIC}(\lambda) = -2\,\ell(\hat\Theta_\lambda) + |E_\lambda| \log n
++ 4\,\gamma\,|E_\lambda| \log p,
+$$
+
+donde $\ell$ es la log-verosimilitud, $|E_\lambda|$ la cantidad de aristas y $p$ la
+cantidad de variables. Se elige el λ con menor EBIC.
+
+```{r seleccion}
+set.seed(2026)   # StARS re-muestrea al azar
+sel_ebic  <- huge.select(camino, criterion = "ebic", ebic.gamma = 0.5, verbose = FALSE)
+sel_stars <- huge.select(camino, criterion = "stars", stars.thresh = 0.05,
+                         rep.num = 20, verbose = FALSE)
+
+rbind(
+  EBIC  = c(lambda = sel_ebic$opt.lambda,  metricas(as.matrix(sel_ebic$refit),  red_real$A)),
+  StARS = c(lambda = sel_stars$opt.lambda, metricas(as.matrix(sel_stars$refit), red_real$A))
+) |> round(3)
+```
+
+Los dos criterios responden preguntas distintas. EBIC busca el modelo que mejor
+equilibra ajuste y cantidad de aristas, y con estos datos elige un λ más chico: se
+queda con casi todas las aristas verdaderas, pero una buena parte de las que
+elige son falsas (`falsas_entre_elegidas`). StARS pide que la red sea estable
+entre submuestras, y eso la vuelve más conservadora: menos aristas falsas, a
+costa de perder muchas verdaderas. Cuál conviene depende de qué es peor para el
+problema: perderse una relación o inventarla.
+
+## Correlación marginal, red verdadera y red estimada
+
+```{r tres-redes, fig.width = 12, fig.height = 4.5}
+colores5 <- c("#E69F00", "#56B4E9", "#009E73", "#CC79A7", "#0072B2")
+P_ebic <- precision_a_parcial(sel_ebic$opt.icov)
+dimnames(P_ebic) <- list(colnames(X_sim), colnames(X_sim))
+diag(P_ebic) <- 0
+
+# La misma ubicación de los nodos en los tres gráficos, para poder compararlos
+disposicion_sim <- qgraph(red_real$A, DoNotPlot = TRUE, layout = "spring")$layout
+
+par(mfrow = c(1, 3))
+qgraph(S_sim, minimum = 0.1, color = colores5[red_real$grupo], labels = FALSE,
+       layout = disposicion_sim, title = "Correlación marginal (|r| > 0.1)")
+qgraph(red_real$A, color = colores5[red_real$grupo], labels = FALSE,
+       layout = disposicion_sim, title = "Red verdadera")
+qgraph(P_ebic, color = colores5[red_real$grupo], labels = FALSE,
+       layout = disposicion_sim, title = "Graphical Lasso (EBIC)")
+par(mfrow = c(1, 1))
+```
+
+La correlación marginal conecta casi todo dentro de cada grupo, y también entre
+grupos: variables que no tienen arista directa igual están correlacionadas a
+través de otras. El Graphical Lasso se parece mucho más a la red verdadera. Las
+aristas que inventa suelen ser finitas (pesos chicos).
+
+## Sensibilidad a λ
+
+La red cambia bastante con λ. Conviene mostrarlo en lugar de presentar un único
+grafo como la verdad.
+
+```{r sensibilidad-sim, fig.width = 12, fig.height = 4.5}
+idx <- round(seq(5, 25, length.out = 3))
+par(mfrow = c(1, 3))
+for (k in idx) {
+  qgraph(as.matrix(camino$path[[k]]), color = colores5[red_real$grupo],
+         labels = FALSE, layout = disposicion_sim,
+         title = sprintf("λ = %.3f (%d aristas)", camino$lambda[k],
+                         sum(camino$path[[k]]) / 2))
+}
+par(mfrow = c(1, 1))
+```
+
+Con λ chico la red se llena de aristas; con λ grande quedan solo las más fuertes y
+los grupos se separan. La estructura de grupos aparece en todos los casos: es el
+resultado más robusto. La cantidad exacta de aristas, en cambio, depende de λ.
+
+## Una red verdadera con la forma de la personalidad
+
+Los 5 grupos inventados de arriba sirven para ver que el método funciona, pero no
+se parecen a una red real. Con los datos reales no podemos medir aciertos, porque
+no conocemos la red verdadera. Una solución intermedia: **tomar como verdadera la
+red estimada con las ~600 mil personas**, simular datos nuevos a partir de ella y
+ver cuánto de esa red recupera el Graphical Lasso según el tamaño de muestra.
+
+Con 600 mil casos los pesos de las aristas casi no dependen de la penalidad, así
+que es lo más parecido a la red verdadera que tenemos. No es la verdad: es un
+supuesto razonable para poder medir aciertos. Un cuidado: EBIC elige el λ más
+chico del camino (lo vemos en la sección 5), así que la **cantidad** de aristas de
+esta red depende de dónde termina el camino de λ. Por eso los aciertos que mejor
+se pueden leer son `sensibilidad_fuertes` y `cor_pesos`, que no dependen de
+cuántas aristas chicas tenga la referencia; las columnas de aristas falsas son
+relativas a esta referencia.
+
+Así respondemos además una pregunta práctica: ¿qué se puede recuperar con 5000
+personas?
+
+```{r sim-big5, eval = hay_datos}
+# Todos los datos limpios (muestra + resto), con los ítems ya invertidos
+todos <- bind_rows(big5, resto)
+R_completo <- cor(todos)   # Pearson: con 600 mil casos, las policóricas tardan mucho
+
+# "Verdad": la red estimada con todos los datos
+Theta_verdad <- EBICglasso(R_completo, n = nrow(todos), gamma = 0.5,
+                           returnAllResults = TRUE)$optwi
+Sigma_verdad <- cov2cor(solve(Theta_verdad))
+P_verdad     <- precision_a_parcial(Theta_verdad)
+A_verdad     <- (P_verdad != 0) * 1
+diag(A_verdad) <- 0
+
+fuertes <- abs(P_verdad[u]) > 0.1      # aristas verdaderas "grandes"
+c(aristas_verdaderas = sum(A_verdad[u]), aristas_fuertes = sum(fuertes))
+
+simular_y_estimar <- function(n) {
+  X <- MASS::mvrnorm(n, mu = rep(0, 50), Sigma = Sigma_verdad)
+  W_est <- EBICglasso(cor(X), n = n, gamma = 0.5)
+  m <- metricas(W_est, A_verdad)
+  c(n = n, m,
+    sensibilidad_fuertes = mean(W_est[u][fuertes] != 0),
+    cor_pesos = cor(W_est[u], P_verdad[u]))
+}
+
+set.seed(2026)
+repeticiones <- 5   # simulaciones por tamaño de muestra
+sim_big5 <- map_dfr(rep(c(250, 1000, 5000), each = repeticiones), simular_y_estimar)
+
+sim_big5 |>
+  group_by(n) |>
+  summarise(across(everything(), mean)) |>
+  knitr::kable(digits = 3)
+```
+
+Cómo leer la tabla (promedio de 5 simulaciones por tamaño):
+
+- `sensibilidad`: proporción de las aristas verdaderas que el método encuentra.
+  Muchas aristas de la red verdadera son muy chicas, así que con poca muestra se
+  pierden.
+- `sensibilidad_fuertes`: lo mismo, pero solo para las aristas grandes
+  (|parcial| > 0.1). Esas se recuperan aun con muestras chicas.
+- `falsos_pos` y `falsas_entre_elegidas`: aristas inventadas, medidas sobre los
+  pares sin arista y sobre las aristas elegidas.
+- `cor_pesos`: correlación entre los pesos verdaderos y los estimados.
+
+Con más datos, EBIC elige un λ más chico: encuentra más aristas verdaderas, pero
+también se anima a incluir más aristas dudosas. Con 5000 personas, las aristas
+grandes se recuperan siempre y los pesos estimados se parecen mucho a los
+verdaderos; lo que se pierde son aristas muy chicas.
+
+# 5. Caso real: la red de la personalidad
+
+## Estimación de la red
+
+`EBICglasso` corre el Graphical Lasso sobre un camino de 100 valores de λ y elige
+con EBIC (γ = 0.5), usando las correlaciones policóricas.
+
+```{r red, eval = hay_datos, warning = TRUE}
+red_big5 <- estimateNetwork(big5, default = "EBICglasso",
+                            corMethod = "cor_auto", tuning = 0.5)
+W <- red_big5$graph
+
+c(aristas = sum(W[u] != 0), posibles = choose(50, 2))
+```
+
+Al estimarla, `qgraph` avisa: *"A dense regularized network was selected (lambda
+< 0.1 * lambda.max)"*. Es decir, EBIC eligió un λ chico y la red tiene muchas
+aristas, varias de ellas muy chicas. No es un error: con 5000 casos hay
+información para sostener muchas aristas débiles. Lo tenemos en cuenta al
+interpretar.
+
+**¿Pearson o policóricas?** En las secciones 2 y 3 usamos correlación de Pearson.
+Comparamos las dos redes:
+
+```{r pearson-vs-policorica, eval = hay_datos}
+W_pearson <- EBICglasso(cor(big5), n = nrow(big5), gamma = 0.5)
+c(aristas_pearson    = sum(W_pearson[u] != 0),
+  aristas_policorica = sum(W[u] != 0),
+  correlacion_entre_pesos = cor(W_pearson[u], W[u]))
+```
+
+Las dos redes son prácticamente iguales, así que las conclusiones no dependen de
+esa elección. Un detalle de interpretación: con policóricas, la independencia
+condicional se refiere a las variables continuas de fondo, no a las respuestas
+de 1 a 5.
+
+```{r marginal-vs-glasso, eval = hay_datos, fig.width = 13, fig.height = 6.5}
+grupos_lista <- split(seq_along(items), grupo_item)
+disposicion <- qgraph(W, DoNotPlot = TRUE, layout = "spring")$layout
+
+# Mismo filtro en los dos gráficos: solo se dibujan las aristas con |peso| > 0.05
+par(mfrow = c(1, 2))
+qgraph(R_big5, layout = disposicion, groups = grupos_lista, color = colores5,
+       minimum = 0.05, legend = FALSE, vsize = 4, label.cex = 0.8,
+       title = "Correlación marginal (|r| > 0.05)")
+qgraph(W, layout = disposicion, groups = grupos_lista, color = colores5,
+       minimum = 0.05, legend = TRUE, legend.cex = 0.5, vsize = 4, label.cex = 0.8,
+       title = "Graphical Lasso (|parcial| > 0.05)")
+par(mfrow = c(1, 1))
+```
+
+Verde son aristas positivas y rojo negativas. Después de invertir los ítems,
+dentro de cada rasgo casi todas son positivas. Las negativas son aristas entre
+rasgos, y la mitad de su peso involucra a neuroticismo. La más fuerte une
+`EST9` "Me irrito fácilmente" con `AGR3` "Insulto a la gente" (invertido, así que
+un valor alto es *no* insultar): quien se irrita más, insulta más, aun
+descontando todo lo demás.
+
+## ¿La red se concentra dentro de los rasgos?
+
+Si las aristas se repartieran al azar, ¿qué parte caería dentro de un mismo
+rasgo? De los 1225 pares de ítems, solo 225 (18%) son del mismo rasgo. Medimos
+qué parte del **peso total** de cada red (la suma de los valores absolutos) cae
+dentro de los rasgos. También agregamos la red con `threshold = TRUE`, una opción
+de `EBICglasso` que borra las aristas muy chicas.
+
+```{r dentro-entre, eval = hay_datos}
+mismo_rasgo <- outer(grupo_item, grupo_item, "==")
+peso_dentro <- function(M) sum(abs(M[u])[mismo_rasgo[u]]) / sum(abs(M[u]))
+W_umbral <- EBICglasso(R_big5, n = nrow(big5), gamma = 0.5, threshold = TRUE)
+
+resumen_red <- function(M, nombre) {
+  tibble(red = nombre,
+         aristas = sum(M[u] != 0),
+         peso_dentro_del_rasgo = peso_dentro(M),
+         mediana_dentro = median(abs(M[u][mismo_rasgo[u] & M[u] != 0])),
+         mediana_entre  = median(abs(M[u][!mismo_rasgo[u] & M[u] != 0])))
+}
+
+bind_rows(resumen_red(R_big5,   "Correlación marginal"),
+          resumen_red(W,        "Graphical Lasso"),
+          resumen_red(W_umbral, "Graphical Lasso (threshold)")) |>
+  knitr::kable(digits = 3,
+               col.names = c("Red", "Aristas", "Peso dentro del rasgo",
+                             "Peso mediano dentro", "Peso mediano entre"))
+```
+
+En la correlación marginal, todo está conectado con todo y la mitad del peso cae
+fuera de los rasgos. Al condicionar, el peso se concentra dentro de los rasgos,
+muy por encima del 18% que daría el azar. Las aristas entre rasgos no
+desaparecen todas, pero las que quedan son varias veces más chicas que las de
+dentro.
+
+## ¿La red encuentra los cinco rasgos sola?
+
+Detección de comunidades (*walktrap*) sobre la red, sin usar los rasgos.
+*Walktrap* agrupa nodos entre los que un paseo al azar por las aristas tiende a
+quedarse "atrapado"; usa los pesos de las aristas y no hay que decirle cuántos
+grupos buscar, así que no le estamos dando la respuesta de antemano.
+
+Este procedimiento (Graphical Lasso + detección de comunidades para descubrir
+las dimensiones de un test) se conoce como **Exploratory Graph Analysis** (EGA;
+Golino y Epskamp, 2017), y Epskamp y Fried (2018) ya estimaron redes de este tipo
+con ítems del Big Five. Lo que agregamos acá es la aplicación a los 50 ítems del
+IPIP con una base de 600 mil personas, que permite replicar el análisis en cien
+muestras independientes y compararlo con la red estimada con todos los datos.
+
+Para comparar las comunidades con los rasgos usamos el **índice de Rand
+ajustado** (Hubert y Arabie, 1985): mira todos los pares de ítems y cuenta en
+cuántos las dos clasificaciones coinciden (los dos juntos o los dos separados),
+corregido para que el azar dé 0. Vale 1 si coinciden perfectamente.
+
+```{r comunidades, eval = hay_datos}
+# Comunidades de walktrap sobre una red (matriz de pesos)
+comunidades_de <- function(M) {
+  # El algoritmo de glasso puede dejar diferencias numéricas mínimas entre M[i, j]
+  # y M[j, i]: promediamos para que la matriz sea exactamente simétrica.
+  M <- (abs(M) + t(abs(M))) / 2
+  g <- graph_from_adjacency_matrix(M, mode = "undirected",
+                                   weighted = TRUE, diag = FALSE)
+  membership(cluster_walktrap(g))
+}
+
+# Ítems "mal ubicados": su comunidad está formada mayormente por otro rasgo.
+# Pensado para cuando hay 5 comunidades (como en todos nuestros resultados): si un
+# rasgo se partiera en dos o dos rasgos se juntaran, no lo detectaría bien.
+mal_ubicados <- function(comunidad) {
+  rasgo_mayoritario <- tapply(as.character(grupo_item), comunidad,
+                              function(r) names(which.max(table(r))))
+  items[rasgo_mayoritario[as.character(comunidad)] != as.character(grupo_item)]
+}
+
+rand_ajustado <- function(comunidad) {
+  igraph::compare(comunidad, as.integer(grupo_item), method = "adjusted.rand")
+}
+
+comunidad_big5 <- comunidades_de(W)
+table(comunidad = comunidad_big5, rasgo = grupo_item)
+rand_ajustado(comunidad_big5)
+
+cuestionario |>
+  filter(item %in% mal_ubicados(comunidad_big5)) |>
+  select(item, rasgo, traduccion)
+```
+
+## Sensibilidad a γ (cuánto se castigan las aristas)
+
+```{r sensibilidad-big5, eval = hay_datos}
+map_dfr(c(0, 0.25, 0.5, 0.75, 1), function(gam) {
+  Wg <- EBICglasso(R_big5, n = nrow(big5), gamma = gam)
+  comunidad <- comunidades_de(Wg)
+  tibble(gamma = gam,
+         aristas = sum(Wg[u] != 0),
+         comunidades = length(unique(comunidad)),
+         rand_ajustado = rand_ajustado(comunidad),
+         mal_ubicados = paste(mal_ubicados(comunidad), collapse = ", "))
+})
+```
+
+## Replicación en muestras independientes
+
+Un resultado con una sola muestra puede ser casualidad. Como tenemos casi 600 mil
+personas más, repartimos el resto en muestras de 5000 **sin repetir personas** y
+repetimos todo el análisis en cada una. A diferencia del bootstrap, que
+re-muestrea las mismas 5000 personas, acá cada muestra es gente distinta: es lo
+más parecido a repetir el estudio.
+
+```{r replicacion, eval = hay_datos}
+n_replicas <- 100
+
+stopifnot(n_replicas * n_muestra <= nrow(resto))   # alcanzan los datos
+set.seed(2026)
+orden <- sample(nrow(resto))
+replicas <- map(seq_len(n_replicas), function(b) {
+  filas <- orden[((b - 1) * n_muestra + 1):(b * n_muestra)]
+  datos_b <- resto[filas, items]
+  W_b <- EBICglasso(cor_auto(datos_b, verbose = FALSE), n = n_muestra, gamma = 0.5)
+  comunidad <- comunidades_de(W_b)
+  list(aristas = sum(W_b[u] != 0),
+       comunidades = length(unique(comunidad)),
+       rand_ajustado = rand_ajustado(comunidad),
+       mal_ubicados = mal_ubicados(comunidad))
+})
+
+resumen_replicas <- tibble(
+  aristas       = map_int(replicas, "aristas"),
+  comunidades   = map_int(replicas, "comunidades"),
+  rand_ajustado = map_dbl(replicas, "rand_ajustado")
+)
+
+c(replicas = n_replicas,
+  con_5_comunidades = mean(resumen_replicas$comunidades == 5),
+  rasgos_perfectos  = mean(resumen_replicas$rand_ajustado == 1),
+  rand_mediana      = median(resumen_replicas$rand_ajustado),
+  rand_minimo       = min(resumen_replicas$rand_ajustado))
+```
+
+```{r replicacion-grafico, eval = hay_datos, fig.height = 3.5}
+ggplot(resumen_replicas, aes(rand_ajustado)) +
+  geom_histogram(binwidth = 0.02, fill = "#0072B2", boundary = 1) +
+  labs(x = "Índice de Rand ajustado (1 = los cinco rasgos exactos)",
+       y = "Muestras", title = sprintf("%d muestras independientes de %d personas",
+                                       n_replicas, n_muestra)) +
+  theme_minimal()
+```
+
+¿Qué ítems se mueven de rasgo, y con qué frecuencia?
+
+```{r replicacion-items, eval = hay_datos}
+tibble(item = unlist(map(replicas, "mal_ubicados"))) |>
+  count(item, name = "muestras") |>
+  mutate(proporcion = muestras / n_replicas) |>
+  left_join(cuestionario |> select(item, rasgo, traduccion), by = "item") |>
+  arrange(desc(muestras))
+```
+
+## Con todos los datos
+
+¿Qué pasa si usamos las ~600 mil personas juntas? Es la red que usamos como
+"verdadera" en la sección 4.
+
+```{r todos-los-datos, eval = hay_datos, warning = TRUE, message = TRUE}
+# Se muestra el aviso de qgraph al re-estimar con todos los datos
+invisible(EBICglasso(R_completo, n = nrow(todos), gamma = 0.5))
+
+W_todos <- precision_a_parcial(Theta_verdad)
+diag(W_todos) <- 0
+comunidad_todos <- comunidades_de(W_todos)
+
+tibble(personas = nrow(todos),
+       aristas = sum(W_todos[u] != 0),
+       aristas_mayores_a_0.05 = sum(abs(W_todos[u]) > 0.05),
+       aristas_mayores_a_0.10 = sum(abs(W_todos[u]) > 0.10),
+       rand_ajustado = round(rand_ajustado(comunidad_todos), 3))
+mal_ubicados(comunidad_todos)
+```
+
+Con 600 mil casos, EBIC elige el λ más chico del camino (`qgraph` avisa que el
+supuesto de red dispersa puede no cumplirse): hasta una correlación parcial de
+0.01 es claramente distinta de cero, así que casi no hay aristas para descartar.
+Por eso la cantidad total de aristas no dice mucho: si el camino de λ llegara a
+valores más chicos, EBIC conservaría todavía más. La pregunta deja de ser **si**
+existe una arista y pasa a ser **qué tan grande** es: la mayoría de las aristas
+son muy chicas, y las grandes (las que superan 0.05 o 0.1) son pocas. Por eso el
+Graphical Lasso es más útil con muestras del tamaño de un estudio típico.
+
+## Estabilidad de las aristas
+
+En la muestra principal, ¿qué aristas son confiables? Bootstrap no paramétrico:
+re-muestreamos las 5000 personas con reposición, re-estimamos la red y contamos
+en qué proporción de las repeticiones aparece cada arista. Tarda unos minutos;
+bajar `n_boot` para pruebas.
+
+```{r bootstrap, eval = hay_datos, cache = TRUE, cache.extra = if (hay_datos) list(muestra$id, red_big5$graph)}
+# cache.extra: si cambia la muestra o la red, el bootstrap se vuelve a calcular.
+# nCores = 1: con varios núcleos, bootnet no respeta la semilla y el resultado
+# cambiaría en cada corrida.
+n_boot <- 100
+set.seed(2026)
+boot_aristas <- bootnet(red_big5, nBoots = n_boot, nCores = 1, verbose = FALSE)
+```
+
+```{r bootstrap-inclusion, eval = hay_datos, fig.height = 3.5}
+# Proporción de repeticiones en que aparece cada arista de la red original
+inclusion <- map(boot_aristas$boots, ~ .x$graph[u] != 0) |>
+  reduce(`+`) / n_boot
+inclusion_aristas <- inclusion[W[u] != 0]
+
+c(aristas = length(inclusion_aristas),
+  en_90_por_ciento_o_mas = sum(inclusion_aristas >= 0.9),
+  en_menos_de_la_mitad   = sum(inclusion_aristas < 0.5))
+
+tibble(inclusion = inclusion_aristas,
+       tipo = ifelse(mismo_rasgo[u][W[u] != 0], "Dentro del rasgo", "Entre rasgos")) |>
+  ggplot(aes(inclusion, fill = tipo)) +
+  geom_histogram(binwidth = 0.05, boundary = 1) +
+  scale_fill_manual(values = c("Dentro del rasgo" = "#0072B2", "Entre rasgos" = "#E69F00")) +
+  labs(x = "Proporción de repeticiones en que aparece la arista", y = "Aristas",
+       fill = NULL) +
+  theme_minimal()
+```
+
+Las aristas dentro de un rasgo aparecen en casi todas las repeticiones; las que
+aparecen poco son sobre todo aristas chicas entre rasgos. Un cuidado: los
+intervalos bootstrap de una estimación con Lasso no son tests de significación
+(la penalidad empuja las estimaciones hacia cero), así que no conviene leer "el
+intervalo cruza el cero" como "la arista no existe" (Epskamp et al., 2018).
+
+# Conclusiones
+
+Para completar con los resultados:
+
+- ¿Cuánto del peso de la red queda dentro de los rasgos, comparado con la
+  correlación marginal y con el 18% del azar?
+- ¿Las comunidades coinciden con los cinco rasgos en la muestra principal? ¿Y en
+  las muestras independientes? ¿Qué ítems se mueven y por qué podría ser
+  (redacción, ítems que miden dos cosas)?
+- ¿Qué cambia con 600 mil personas? ¿Para qué tamaño de muestra sirve el método?
+- Limitaciones: datos ordinales (policóricas), muestra auto-seleccionada de un
+  test online, y una red de correlaciones parciales no es una red causal.
+
+# Uso de inteligencia artificial
+
+Para este trabajo usamos Claude (Anthropic), un asistente de inteligencia
+artificial, como apoyo para buscar el dataset, escribir y revisar el código y
+redactar borradores de las explicaciones. Revisamos todo el material y
+verificamos los resultados corriendo el código; la interpretación y las
+conclusiones son del equipo.
+
+# Referencias
+
+**Método**
+
+- Friedman, J., Hastie, T. y Tibshirani, R. (2008). Sparse inverse covariance
+  estimation with the graphical lasso. *Biostatistics*, 9(3), 432–441.
+- Hastie, T., Tibshirani, R. y Wainwright, M. (2015). *Statistical Learning with
+  Sparsity*, cap. 9: Graphs and Model Selection. CRC Press.
+- Foygel, R. y Drton, M. (2010). Extended Bayesian information criteria for
+  Gaussian graphical models. *Advances in Neural Information Processing Systems
+  23*. (EBIC)
+- Liu, H., Roeder, K. y Wasserman, L. (2010). Stability approach to
+  regularization selection (StARS) for high dimensional graphical models.
+  *Advances in Neural Information Processing Systems 23*.
+
+**Redes en psicología**
+
+- Epskamp, S., Borsboom, D. y Fried, E. I. (2018). Estimating psychological
+  networks and their accuracy: A tutorial paper. *Behavior Research Methods*, 50,
+  195–212.
+- Epskamp, S. y Fried, E. I. (2018). A tutorial on regularized partial correlation
+  networks. *Psychological Methods*, 23(4), 617–634.
+- Golino, H. F. y Epskamp, S. (2017). Exploratory graph analysis: A new approach
+  for estimating the number of dimensions in psychological research. *PLoS ONE*,
+  12(6), e0174035.
+- Pons, P. y Latapy, M. (2006). Computing communities in large networks using
+  random walks. *Journal of Graph Algorithms and Applications*, 10(2), 191–218.
+  (*walktrap*)
+- Hubert, L. y Arabie, P. (1985). Comparing partitions. *Journal of
+  Classification*, 2(1), 193–218. (índice de Rand ajustado)
+
+**Datos y cuestionario**
+
+- Goldberg, L. R. (1999). A broad-bandwidth, public domain, personality inventory
+  measuring the lower-level facets of several five-factor models. En I.
+  Mervielde, I. Deary, F. De Fruyt y F. Ostendorf (Eds.), *Personality Psychology
+  in Europe*, Vol. 7 (pp. 7–28). Tilburg University Press.
+- Goldberg, L. R., Johnson, J. A., Eber, H. W., Hogan, R., Ashton, M. C.,
+  Cloninger, C. R. y Gough, H. G. (2006). The International Personality Item Pool
+  and the future of public-domain personality measures. *Journal of Research in
+  Personality*, 40(1), 84–96.
+- Open Psychometrics, IPIP Big-Five Factor Markers (2016–2018), vía Kaggle:
+  <https://www.kaggle.com/datasets/tunguz/big-five-personality-test>.
+
+**Paquetes de R**
+
+- Friedman, J., Hastie, T. y Tibshirani, R. (2019). *glasso: Graphical Lasso:
+  Estimation of Gaussian Graphical Models*. Paquete de R.
+- Zhao, T., Liu, H., Roeder, K., Lafferty, J. y Wasserman, L. (2012). The huge
+  package for high-dimensional undirected graph estimation in R. *Journal of
+  Machine Learning Research*, 13, 1059–1062.
+- Epskamp, S., Cramer, A. O. J., Waldorp, L. J., Schmittmann, V. D. y Borsboom,
+  D. (2012). qgraph: Network visualizations of relationships in psychometric
+  data. *Journal of Statistical Software*, 48(4), 1–18.
+- `bootnet`: Epskamp, Borsboom y Fried (2018), citado arriba.
+- Csárdi, G. y Nepusz, T. (2006). The igraph software package for complex
+  network research. *InterJournal, Complex Systems*, 1695.
+- Rosseel, Y. (2012). lavaan: An R package for structural equation modeling.
+  *Journal of Statistical Software*, 48(2), 1–36. (correlaciones policóricas,
+  usado por `cor_auto`)
+- Revelle, W. *psych: Procedures for Psychological, Psychometric, and
+  Personality Research*. Paquete de R, Northwestern University.
+- Wickham, H. et al. (2019). Welcome to the tidyverse. *Journal of Open Source
+  Software*, 4(43), 1686.

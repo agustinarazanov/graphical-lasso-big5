@@ -1,0 +1,6 @@
+data/
+*_cache/
+*_files/
+.Rhistory
+.Rproj.user/
+GUION.md
