@@ -1,0 +1,51 @@
+item,traduccion,invertido
+EXT1,Soy el alma de la fiesta.,FALSE
+EXT2,No hablo mucho.,TRUE
+EXT3,Me siento cómodo/a con gente.,FALSE
+EXT4,Me quedo en segundo plano.,TRUE
+EXT5,Empiezo conversaciones.,FALSE
+EXT6,Tengo poco para decir.,TRUE
+EXT7,En las fiestas hablo con mucha gente distinta.,FALSE
+EXT8,No me gusta llamar la atención.,TRUE
+EXT9,No me molesta ser el centro de atención.,FALSE
+EXT10,Soy callado/a con desconocidos.,TRUE
+EST1,Me estreso con facilidad.,FALSE
+EST2,Estoy relajado/a la mayor parte del tiempo.,TRUE
+EST3,Me preocupo por las cosas.,FALSE
+EST4,Rara vez me siento triste.,TRUE
+EST5,Me perturbo fácilmente.,FALSE
+EST6,Me altero fácilmente.,FALSE
+EST7,Cambio mucho de humor.,FALSE
+EST8,Tengo cambios de humor frecuentes.,FALSE
+EST9,Me irrito fácilmente.,FALSE
+EST10,Seguido me siento triste.,FALSE
+AGR1,Me preocupan poco los demás.,TRUE
+AGR2,Me interesa la gente.,FALSE
+AGR3,Insulto a la gente.,TRUE
+AGR4,Me identifico con lo que sienten los demás.,FALSE
+AGR5,No me interesan los problemas de los demás.,TRUE
+AGR6,Soy de corazón blando.,FALSE
+AGR7,Los demás no me interesan demasiado.,TRUE
+AGR8,Me hago tiempo para los demás.,FALSE
+AGR9,Siento las emociones de los demás.,FALSE
+AGR10,Hago que la gente se sienta cómoda.,FALSE
+CSN1,Siempre estoy preparado/a.,FALSE
+CSN2,Dejo mis cosas tiradas.,TRUE
+CSN3,Presto atención a los detalles.,FALSE
+CSN4,Arruino las cosas.,TRUE
+CSN5,Hago las tareas enseguida.,FALSE
+CSN6,Seguido me olvido de guardar las cosas en su lugar.,TRUE
+CSN7,Me gusta el orden.,FALSE
+CSN8,Evito mis obligaciones.,TRUE
+CSN9,Sigo un cronograma.,FALSE
+CSN10,Soy exigente con mi trabajo.,FALSE
+OPN1,Tengo un vocabulario rico.,FALSE
+OPN2,Me cuesta entender ideas abstractas.,TRUE
+OPN3,Tengo una imaginación vívida.,FALSE
+OPN4,No me interesan las ideas abstractas.,TRUE
+OPN5,Tengo ideas excelentes.,FALSE
+OPN6,No tengo buena imaginación.,TRUE
+OPN7,Entiendo las cosas rápido.,FALSE
+OPN8,Uso palabras difíciles.,FALSE
+OPN9,Dedico tiempo a reflexionar.,FALSE
+OPN10,Estoy lleno/a de ideas.,FALSE

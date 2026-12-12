@@ -35,6 +35,9 @@ cuestionario de personalidad *Big Five* (IPIP, 50 ítems)?
 
 - `graphical_lasso_big5.Rmd`: notebook con toda la teoría, las simulaciones y el
   caso real, con el código comentado.
+- `cuestionario.csv`: los 50 ítems con nuestra traducción y la clave de ítems
+  invertidos. El texto original en inglés se lee de `codebook.txt`, que viene
+  con los datos.
 - `graphical_lasso_big5.html`: el notebook ya corrido, con todos los resultados
   y gráficos. Se puede ver online en el link de arriba, o bajarlo y abrirlo en el
   navegador.
@@ -46,7 +49,7 @@ cuestionario de personalidad *Big Five* (IPIP, 50 ítems)?
 
    ```r
    install.packages(c("tidyverse", "glasso", "huge", "qgraph", "bootnet",
-                      "igraph", "psych", "lavaan", "patchwork"))
+                      "igraph", "psych", "lavaan", "patchwork", "countrycode"))
    ```
 
 2. Abrir `graphical_lasso_big5.Rmd` en RStudio. Para explorar, correr los

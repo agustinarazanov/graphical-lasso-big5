@@ -115,7 +115,7 @@ conclusiones a esas elecciones.
 ## Paquetes de R
 
 Si falta alguna, instalarla una vez con:
-`install.packages(c("tidyverse", "glasso", "huge", "qgraph", "bootnet", "igraph", "psych", "lavaan", "patchwork"))`
+`install.packages(c("tidyverse", "glasso", "huge", "qgraph", "bootnet", "igraph", "psych", "lavaan", "patchwork", "countrycode"))`
 
 ```{r librerias}
 library(tidyverse)
@@ -217,73 +217,37 @@ Algunas frases están redactadas **al revés** del rasgo (por ejemplo, "No hablo
 mucho" mide extraversión, pero estar de acuerdo indica *menos* extraversión). Están
 marcadas en la tabla y las invertimos más abajo.
 
+La traducción y la clave de ítems invertidos están en `cuestionario.csv`; el
+texto original en inglés se lee de `codebook.txt`, que viene con los datos.
+
 ```{r cuestionario}
 rasgos <- c(EXT = "Extraversión", EST = "Neuroticismo", AGR = "Amabilidad",
             CSN = "Responsabilidad", OPN = "Apertura")
 
-# Texto original de codebook.txt (en inglés) y traducción propia
-cuestionario <- tribble(
-  ~item,   ~texto_original,                                          ~traduccion,                                         ~invertido,
-  "EXT1",  "I am the life of the party.",                             "Soy el alma de la fiesta.",                          FALSE,
-  "EXT2",  "I don't talk a lot.",                                     "No hablo mucho.",                                    TRUE,
-  "EXT3",  "I feel comfortable around people.",                       "Me siento cómodo/a con gente.",                      FALSE,
-  "EXT4",  "I keep in the background.",                               "Me quedo en segundo plano.",                         TRUE,
-  "EXT5",  "I start conversations.",                                  "Empiezo conversaciones.",                            FALSE,
-  "EXT6",  "I have little to say.",                                   "Tengo poco para decir.",                             TRUE,
-  "EXT7",  "I talk to a lot of different people at parties.",         "En las fiestas hablo con mucha gente distinta.",     FALSE,
-  "EXT8",  "I don't like to draw attention to myself.",               "No me gusta llamar la atención.",                    TRUE,
-  "EXT9",  "I don't mind being the center of attention.",             "No me molesta ser el centro de atención.",           FALSE,
-  "EXT10", "I am quiet around strangers.",                            "Soy callado/a con desconocidos.",                    TRUE,
-  "EST1",  "I get stressed out easily.",                              "Me estreso con facilidad.",                          FALSE,
-  "EST2",  "I am relaxed most of the time.",                          "Estoy relajado/a la mayor parte del tiempo.",        TRUE,
-  "EST3",  "I worry about things.",                                   "Me preocupo por las cosas.",                         FALSE,
-  "EST4",  "I seldom feel blue.",                                     "Rara vez me siento triste.",                         TRUE,
-  "EST5",  "I am easily disturbed.",                                  "Me perturbo fácilmente.",                            FALSE,
-  "EST6",  "I get upset easily.",                                     "Me altero fácilmente.",                              FALSE,
-  "EST7",  "I change my mood a lot.",                                 "Cambio mucho de humor.",                             FALSE,
-  "EST8",  "I have frequent mood swings.",                            "Tengo cambios de humor frecuentes.",                 FALSE,
-  "EST9",  "I get irritated easily.",                                 "Me irrito fácilmente.",                              FALSE,
-  "EST10", "I often feel blue.",                                      "Seguido me siento triste.",                          FALSE,
-  "AGR1",  "I feel little concern for others.",                       "Me preocupan poco los demás.",                       TRUE,
-  "AGR2",  "I am interested in people.",                              "Me interesa la gente.",                              FALSE,
-  "AGR3",  "I insult people.",                                        "Insulto a la gente.",                                TRUE,
-  "AGR4",  "I sympathize with others' feelings.",                     "Me identifico con lo que sienten los demás.",        FALSE,
-  "AGR5",  "I am not interested in other people's problems.",         "No me interesan los problemas de los demás.",        TRUE,
-  "AGR6",  "I have a soft heart.",                                    "Soy de corazón blando.",                             FALSE,
-  "AGR7",  "I am not really interested in others.",                   "Los demás no me interesan demasiado.",               TRUE,
-  "AGR8",  "I take time out for others.",                             "Me hago tiempo para los demás.",                     FALSE,
-  "AGR9",  "I feel others' emotions.",                                "Siento las emociones de los demás.",                 FALSE,
-  "AGR10", "I make people feel at ease.",                             "Hago que la gente se sienta cómoda.",                FALSE,
-  "CSN1",  "I am always prepared.",                                   "Siempre estoy preparado/a.",                         FALSE,
-  "CSN2",  "I leave my belongings around.",                           "Dejo mis cosas tiradas.",                            TRUE,
-  "CSN3",  "I pay attention to details.",                             "Presto atención a los detalles.",                    FALSE,
-  "CSN4",  "I make a mess of things.",                                "Arruino las cosas.",                                 TRUE,
-  "CSN5",  "I get chores done right away.",                           "Hago las tareas enseguida.",                         FALSE,
-  "CSN6",  "I often forget to put things back in their proper place.","Seguido me olvido de guardar las cosas en su lugar.", TRUE,
-  "CSN7",  "I like order.",                                           "Me gusta el orden.",                                 FALSE,
-  "CSN8",  "I shirk my duties.",                                      "Evito mis obligaciones.",                            TRUE,
-  "CSN9",  "I follow a schedule.",                                    "Sigo un cronograma.",                                FALSE,
-  "CSN10", "I am exacting in my work.",                               "Soy exigente con mi trabajo.",                       FALSE,
-  "OPN1",  "I have a rich vocabulary.",                               "Tengo un vocabulario rico.",                         FALSE,
-  "OPN2",  "I have difficulty understanding abstract ideas.",         "Me cuesta entender ideas abstractas.",               TRUE,
-  "OPN3",  "I have a vivid imagination.",                             "Tengo una imaginación vívida.",                      FALSE,
-  "OPN4",  "I am not interested in abstract ideas.",                  "No me interesan las ideas abstractas.",              TRUE,
-  "OPN5",  "I have excellent ideas.",                                 "Tengo ideas excelentes.",                            FALSE,
-  "OPN6",  "I do not have a good imagination.",                       "No tengo buena imaginación.",                        TRUE,
-  "OPN7",  "I am quick to understand things.",                        "Entiendo las cosas rápido.",                         FALSE,
-  "OPN8",  "I use difficult words.",                                  "Uso palabras difíciles.",                            FALSE,
-  "OPN9",  "I spend time reflecting on things.",                      "Dedico tiempo a reflexionar.",                       FALSE,
-  "OPN10", "I am full of ideas.",                                     "Estoy lleno/a de ideas.",                            FALSE
-) |>
+# Traducción propia y clave de ítems invertidos (clave oficial del IPIP), guardadas
+# en un archivo del repositorio
+cuestionario <- read_csv("cuestionario.csv", show_col_types = FALSE) |>
   mutate(rasgo = factor(rasgos[substr(item, 1, 3)], levels = rasgos), .after = item)
+
+# Texto original en inglés, leído de codebook.txt (viene con los datos de Kaggle)
+archivo_codebook <- list.files("data", pattern = "^codebook\\.txt$",
+                               recursive = TRUE, full.names = TRUE)[1]
+if (!is.na(archivo_codebook)) {
+  codebook <- read.delim(archivo_codebook, header = FALSE, quote = "", fill = TRUE,
+                         strip.white = TRUE, col.names = c("item", "texto_original"))
+  cuestionario <- cuestionario |>
+    left_join(distinct(codebook, item, .keep_all = TRUE), by = "item")
+}
 
 items      <- cuestionario$item
 invertidos <- cuestionario$item[cuestionario$invertido]
 grupo_item <- cuestionario$rasgo
 u <- upper.tri(diag(length(items)))   # los 1225 pares de ítems (triángulo superior)
 
-knitr::kable(cuestionario |> select(item, rasgo, traduccion, invertido),
-             col.names = c("Ítem", "Rasgo", "Frase (traducción)", "Invertido"))
+cuestionario |>
+  select(Ítem = item, Rasgo = rasgo, any_of(c(`Frase original` = "texto_original")),
+         `Traducción` = traduccion, Invertido = invertido) |>
+  knitr::kable()
 ```
 
 ## Qué columnas usamos
@@ -302,8 +266,19 @@ pantalla y la ubicación aproximada: no hacen a la pregunta. El propio
 ```{r leer, eval = hay_datos}
 crudo <- read_tsv(archivo, col_select = all_of(c(items, "IPC", "country")),
                   na = c("", "NA", "NULL"), show_col_types = FALSE)
-dim(crudo)
+
+cat("Leímos", format(nrow(crudo), big.mark = "."), "respuestas y", ncol(crudo), "columnas.\n")
+
+# Primeras filas, con algunas de las columnas (hay 50 ítems en total)
+crudo |>
+  select(EXT1:EXT4, EST1, AGR1, CSN1, OPN1, IPC, country) |>
+  head(8) |>
+  knitr::kable()
 ```
+
+Cada fila es una persona. Los ítems tienen valores de 1 a 5 (0 si no respondió),
+`IPC` cuenta cuántas respuestas llegaron desde la misma IP y `country` es el
+código del país en dos letras.
 
 ## Limpieza
 
@@ -359,11 +334,16 @@ sitio y quiere hacer el test. La mayoría viene de países de habla inglesa.
 
 ```{r paises, eval = hay_datos, fig.height = 3.5}
 muestra |>
-  mutate(country = fct_lump_n(fct_infreq(replace_na(country, "NONE")), 10,
-                              other_level = "Otros")) |>
-  count(country) |>
+  mutate(
+    # Código de dos letras (US, GB, ...) a nombre en castellano; sin código: "Desconocido"
+    pais = countrycode::countrycode(country, origin = "iso2c",
+                                    destination = "cldr.name.es", warn = FALSE),
+    pais = replace_na(pais, "Desconocido"),
+    pais = fct_lump_n(fct_infreq(pais), 10, other_level = "Otros")
+  ) |>
+  count(pais) |>
   mutate(prop = n / sum(n)) |>
-  ggplot(aes(prop, fct_rev(country))) +
+  ggplot(aes(prop, fct_rev(pais))) +
   geom_col(fill = "#0072B2") +
   scale_x_continuous(labels = scales::percent) +
   labs(x = "Proporción de la muestra", y = "País (estimado por IP)",
