@@ -3,7 +3,7 @@
 Trabajo final de **Enfoque Estadístico del Aprendizaje (EEA) 2026**: una serie de
 videos tutoriales sobre el Graphical Lasso, con un caso de aplicación en R.
 
-**Integrantes:** Florencia y Keila
+**Integrantes:** Agustina, Florencia y Keila
 **Contacto:** _pendiente_
 
 ## Hipótesis

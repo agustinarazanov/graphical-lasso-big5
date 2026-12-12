@@ -1,7 +1,7 @@
 ---
 title: "De la matriz de correlación a una red: Graphical Lasso"
 subtitle: "¿Reconstruye una red de ítems los cinco rasgos de personalidad?"
-author: "Florencia y Keila · Enfoque Estadístico del Aprendizaje (EEA) 2026"
+author: "Agustina, Florencia y Keila · Enfoque Estadístico del Aprendizaje (EEA) 2026"
 output:
   html_document:
     toc: true
