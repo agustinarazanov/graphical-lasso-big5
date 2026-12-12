@@ -6,6 +6,8 @@ videos tutoriales sobre el Graphical Lasso, con un caso de aplicación en R.
 **Integrantes:** Agustina, Florencia y Keila
 **Contacto:** _pendiente_
 
+**Ver el notebook con todos los resultados:** <https://agustinarazanov.github.io/graphical-lasso-big5/graphical_lasso_big5.html>
+
 ## Hipótesis
 
 Muchas correlaciones entre variables desaparecen al condicionar en el resto.
@@ -32,7 +34,8 @@ ese resultado se repite en muestras independientes?
 - `graphical_lasso_big5.Rmd`: notebook con toda la teoría, las simulaciones y el
   caso real, con el código comentado.
 - `graphical_lasso_big5.html`: el notebook ya corrido, con todos los resultados
-  y gráficos. Se puede abrir en el navegador sin instalar nada.
+  y gráficos. Se puede ver online en el link de arriba, o bajarlo y abrirlo en el
+  navegador.
 - `data/`: no se sube al repositorio (ver abajo cómo bajar los datos).
 
 ## Cómo reproducirlo
