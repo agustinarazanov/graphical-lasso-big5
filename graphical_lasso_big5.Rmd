@@ -41,9 +41,10 @@ tamaño de un estudio típico.
 # Introducción
 
 Una matriz de correlación muestra qué variables se mueven juntas, pero no por
-qué. Si las ventas de helado y las visitas a la pileta están correlacionadas,
-puede ser porque una afecta a la otra o porque las dos dependen de la
-temperatura. Para distinguir esos casos hay que mirar la **correlación parcial**:
+qué. Si quienes dicen "soy el alma de la fiesta" también tienden a decir "me
+interesa la gente", puede ser porque esas dos cosas están ligadas directamente o
+porque las dos dependen de otros rasgos de la persona. Para distinguir esos casos
+hay que mirar la **correlación parcial**:
 la correlación entre dos variables una vez que se descuenta el efecto de todas
 las demás. Con muchas variables, las correlaciones parciales se obtienen de la
 matriz de precisión, y una red que conecta solo los pares con correlación
@@ -136,6 +137,42 @@ mapa_calor <- function(M, titulo) {
     scale_fill_gradient2(low = "#2166AC", mid = "white", high = "#B2182B", limits = c(-1, 1)) +
     labs(title = titulo, x = NULL, y = NULL, fill = NULL) +
     coord_fixed() + theme_minimal()
+}
+
+# Colores de los cinco rasgos (o de los cinco grupos en las simulaciones)
+colores5 <- c("#E69F00", "#56B4E9", "#009E73", "#CC79A7", "#0072B2")
+
+# Dibujo de un grafo chico con ggplot, para los diagramas de la sección de métodos.
+# nodos:   tibble con nombre, x, y (opcional: color de relleno).
+# aristas: tibble con desde, hasta, peso (opcional: etiqueta, linea = "dashed",
+#          color = color fijo; si no, verde si el peso es positivo y naranja si no).
+dibujar_grafo <- function(nodos, aristas, titulo = NULL, tam_nodo = 16,
+                          tam_texto = 3.5, ancho = c(0.5, 3), leyenda = NULL) {
+  if (!"color" %in% names(nodos)) nodos$color <- "#D9D9D9"
+  if (!"etiqueta" %in% names(aristas)) aristas$etiqueta <- NA_character_
+  if (!"linea" %in% names(aristas)) aristas$linea <- "solid"
+  if (!"color" %in% names(aristas)) aristas$color <- NA_character_
+  segmentos <- aristas |>
+    mutate(color = coalesce(color, ifelse(peso > 0, "#1B9E77", "#D95F02"))) |>
+    left_join(select(nodos, desde = nombre, x, y), by = "desde") |>
+    left_join(select(nodos, hasta = nombre, xend = x, yend = y), by = "hasta")
+  ggplot() +
+    geom_segment(data = segmentos,
+                 aes(x, y, xend = xend, yend = yend, linewidth = abs(peso),
+                     color = color, linetype = linea)) +
+    geom_label(data = segmentos, aes((x + xend) / 2, (y + yend) / 2, label = etiqueta),
+               size = 3.3, fill = "white", linewidth = 0, na.rm = TRUE) +
+    geom_point(data = nodos, aes(x, y, fill = color), shape = 21, size = tam_nodo) +
+    geom_text(data = nodos, aes(x, y, label = nombre), size = tam_texto) +
+    scale_linewidth(range = ancho, guide = "none") +
+    scale_color_identity() + scale_linetype_identity() +
+    (if (is.null(leyenda)) scale_fill_identity()
+     else scale_fill_identity(guide = "legend", breaks = names(leyenda),
+                              labels = unname(leyenda), name = NULL)) +
+    scale_x_continuous(expand = expansion(0.12)) +
+    scale_y_continuous(expand = expansion(0.2)) +
+    labs(title = titulo) +
+    coord_fixed(clip = "off") + theme_void()
 }
 ```
 
@@ -429,9 +466,12 @@ automáticamente.
 R_big5 <- cor_auto(big5, verbose = FALSE)
 ```
 
-La matriz de correlación, con los ítems ordenados por rasgo. Se ven cinco bloques
-sobre la diagonal, pero también muchas correlaciones fuera de los bloques: con
-esto solo no sabemos cuáles son dependencias directas.
+La matriz de correlación, con los ítems ordenados por rasgo. Cada casillero es
+un par de ítems: el color es su correlación (rojo positiva, azul negativa, blanco
+cero). Las líneas grises separan los rasgos, así que los cinco cuadrados sobre la
+diagonal son los pares de ítems de un mismo rasgo. Esos cuadrados son los más
+rojos, pero también hay muchas correlaciones fuera de ellos: con esto solo no
+sabemos cuáles son dependencias directas.
 
 ```{r mapa-correlaciones, eval = hay_datos, fig.width = 7.5, fig.height = 7}
 as.data.frame(as.table(R_big5)) |>
@@ -452,136 +492,231 @@ as.data.frame(as.table(R_big5)) |>
 
 ## Correlación contra correlación parcial
 
-Tres variables: `z` es la temperatura del día, `x` las ventas de helado e `y` las
-visitas a la pileta. `x` e `y` no se afectan entre sí: se mueven juntas **solo**
-porque las dos dependen de `z`.
+Hay dos formas de medir cuánto se relacionan dos variables:
 
-```{r sim-tres}
-set.seed(2026)   # cada simulación tiene su semilla: da lo mismo en qué orden se corra
-n <- 1000
-z <- rnorm(n)
-x <- 0.8 * z + rnorm(n, sd = 0.6)
-y <- 0.8 * z + rnorm(n, sd = 0.6)
+- La **correlación marginal** es la correlación de siempre: se miran las dos
+  variables solas, sin tener en cuenta ninguna otra. Se llama "marginal" porque
+  ignora al resto de las variables, como la distribución marginal de una variable.
+- La **correlación parcial** es la correlación entre las dos variables una vez
+  que se **descuenta** el efecto de otras. Responde la pregunta: entre personas
+  que respondieron igual a esas otras variables, ¿estas dos siguen moviéndose
+  juntas?
 
-cor(x, y)   # correlación marginal: alta
-```
-
-La correlación **parcial** entre `x` e `y` dado `z` es la correlación entre lo que
-queda de cada una después de sacarle el efecto de `z` (los residuos de regresarlas
-contra `z`).
-
-```{r parcial-residuos}
-rx <- resid(lm(x ~ z))
-ry <- resid(lm(y ~ z))
-cor(rx, ry)  # correlación parcial: cerca de 0
-```
-
-```{r grafico-parcial, fig.height = 3.5}
-bind_rows(
-  tibble(eje_x = x,  eje_y = y,  panel = "Marginal: x contra y"),
-  tibble(eje_x = rx, eje_y = ry, panel = "Parcial: residuos de x y de y dado z")
-) |>
-  ggplot(aes(eje_x, eje_y)) +
-  geom_point(alpha = 0.25) +
-  geom_smooth(method = "lm", se = FALSE, color = "#B2182B") +
-  facet_wrap(~panel, scales = "free") +
-  labs(x = NULL, y = NULL) + theme_minimal()
-```
-
-### En nuestros datos
-
-Dos ítems de rasgos distintos:
+Un ejemplo con nuestros datos. Dos ítems de rasgos distintos:
 
 - `EXT1` "Soy el alma de la fiesta" (extraversión)
 - `AGR2` "Me interesa la gente" (amabilidad)
 
 Están correlacionados: quien se siente el alma de la fiesta tiende a decir que le
-interesa la gente. ¿Es una relación directa, o pasa por otra cosa? Un candidato:
-`EXT7` "En las fiestas hablo con mucha gente distinta", que se relaciona con los dos.
+interesa la gente. Esto puede pasar por dos motivos distintos, que se ven en el
+diagrama:
 
-Acá usamos correlación de Pearson y regresión lineal, igual que en la simulación,
-para que el cálculo sea el mismo. En la sección 5 la red se estima con
-correlaciones policóricas, que son más adecuadas para respuestas de 1 a 5; ahí
-mostramos que las dos dan prácticamente la misma red.
+```{r dos-explicaciones, fig.width = 9, fig.height = 3}
+nodos_tres <- tibble(nombre = c("EXT1", "AGR2", "EXT7"),
+                     x = c(0, 2, 1), y = c(0, 0, 1.2))
+g_directa <- dibujar_grafo(
+  nodos_tres,
+  tibble(desde = "EXT1", hasta = "AGR2", peso = 1, etiqueta = "relación directa"),
+  "A. Se relacionan directamente")
+g_indirecta <- dibujar_grafo(
+  nodos_tres,
+  tibble(desde = c("EXT1", "AGR2", "EXT1"), hasta = c("EXT7", "EXT7", "AGR2"),
+         peso = c(1, 1, 0.3), etiqueta = c(NA, NA, "sin relación directa"),
+         linea = c("solid", "solid", "dashed"), color = c(NA, NA, "grey60")),
+  "B. Se relacionan solo a través de EXT7")
+patchwork::wrap_plots(g_directa, g_indirecta)
+```
+
+En **A**, los dos ítems están ligados directamente. En **B**, no se afectan
+entre sí: se mueven juntos solo porque los dos se relacionan con un tercero, por
+ejemplo `EXT7` "En las fiestas hablo con mucha gente distinta". La correlación
+marginal entre `EXT1` y `AGR2` es positiva en los dos casos, así que no sirve
+para distinguirlos. La parcial sí: en el caso **B**, una vez que se descuenta
+`EXT7`, la correlación entre `EXT1` y `AGR2` desaparece.
+
+**Cómo se descuenta una variable.** Para sacarle a `EXT1` lo que tiene que ver
+con `EXT7`, se hace una regresión lineal de `EXT1` contra `EXT7` y nos quedamos
+con el **residuo**: la parte de `EXT1` que `EXT7` no explica. Lo mismo con
+`AGR2`. La correlación parcial es la correlación entre los dos residuos:
+
+```{r como-se-calcula, fig.width = 9, fig.height = 2.6}
+cajas <- tibble(
+  x = c(0, 0, 2.2, 2.2, 4.6),
+  y = c(1, 0, 1, 0, 0.5),
+  texto = c("EXT1", "AGR2", "residuo de EXT1\n(lo que EXT7 no explica)",
+            "residuo de AGR2\n(lo que EXT7 no explica)",
+            "correlación entre\nlos dos residuos\n= correlación parcial")
+)
+flechas <- tibble(x = c(0.35, 0.35, 3.25, 3.25), y = c(1, 0, 1, 0),
+                  xend = c(1.15, 1.15, 3.85, 3.85), yend = c(1, 0, 0.6, 0.4),
+                  texto = c("regresión\ncontra EXT7", "regresión\ncontra EXT7", NA, NA))
+ggplot() +
+  geom_segment(data = flechas, aes(x, y, xend = xend, yend = yend),
+               arrow = arrow(length = unit(0.2, "cm")), color = "grey40") +
+  geom_text(data = filter(flechas, !is.na(texto)),
+            aes((x + xend) / 2, y + 0.25, label = texto), size = 3, color = "grey30") +
+  geom_label(data = cajas, aes(x, y, label = texto), size = 3.5,
+             label.padding = unit(0.4, "lines")) +
+  scale_x_continuous(expand = expansion(0.12)) +
+  scale_y_continuous(expand = expansion(0.25)) +
+  theme_void()
+```
+
+Para descontar varias variables a la vez es lo mismo, con una regresión múltiple
+contra todas ellas.
+
+Acá usamos correlación de Pearson y regresión lineal. En la sección 5 la red se
+estima con correlaciones policóricas, que son más adecuadas para respuestas de 1
+a 5; ahí mostramos que las dos dan prácticamente la misma red.
+
+Calculamos la correlación entre `EXT1` y `AGR2` de tres formas: sin descontar
+nada, descontando solo `EXT7` y descontando los otros 48 ítems.
 
 ```{r parcial-real, eval = hay_datos}
-# 1) Correlación marginal
+# 1) Correlación marginal: no se descuenta nada
 r_marginal <- cor(big5$EXT1, big5$AGR2)
 
-# 2) Parcial dado EXT7: correlación de los residuos de regresar cada uno contra EXT7
+# 2) Parcial descontando EXT7: correlación de los residuos de regresar cada uno contra EXT7
 r_dado_ext7 <- cor(resid(lm(EXT1 ~ EXT7, data = big5)),
                    resid(lm(AGR2 ~ EXT7, data = big5)))
 
-# 3) Parcial dado los otros 48 ítems: lo mismo, pero regresando contra todos
+# 3) Parcial descontando los otros 48 ítems: lo mismo, pero regresando contra todos
 otros_48 <- big5 |> select(-EXT1, -AGR2)
 r_dado_resto <- cor(resid(lm(big5$EXT1 ~ ., data = otros_48)),
                     resid(lm(big5$AGR2 ~ ., data = otros_48)))
 
+niveles <- c("Nada (correlación marginal)", "Solo EXT7", "Los otros 48 ítems")
 parcial_real <- tibble(
-  condicionando_en = factor(c("Nada (marginal)", "EXT7", "Los otros 48 ítems"),
-                            levels = c("Nada (marginal)", "EXT7", "Los otros 48 ítems")),
+  descontando = factor(niveles, levels = niveles),
   correlacion = c(r_marginal, r_dado_ext7, r_dado_resto)
 )
 parcial_real |> mutate(correlacion = round(correlacion, 3))
 ```
 
+**Cómo leer el gráfico.** Cada barra es la correlación entre los mismos dos
+ítems, `EXT1` y `AGR2`, calculada descontando cada vez más variables. La barra de
+arriba es la correlación marginal. La del medio descuenta solo `EXT7`. La de
+abajo descuenta los otros 48 ítems del test. Si una barra es más corta que la de
+arriba, es que parte de la relación entre los dos ítems pasaba por las variables
+descontadas.
+
 ```{r parcial-real-grafico, eval = hay_datos, fig.height = 3}
-ggplot(parcial_real, aes(correlacion, fct_rev(condicionando_en))) +
+ggplot(parcial_real, aes(correlacion, fct_rev(descontando))) +
   geom_col(fill = "#0072B2", width = 0.6) +
   geom_text(aes(label = sprintf("%.2f", correlacion)), hjust = -0.2) +
   scale_x_continuous(limits = c(0, 0.32)) +
-  labs(x = "Correlación entre EXT1 y AGR2", y = "Condicionando en",
-       title = "\"Alma de la fiesta\" e \"interés por la gente\"") +
+  labs(x = "Correlación entre EXT1 y AGR2", y = "Variables descontadas",
+       title = "\"Alma de la fiesta\" e \"interés por la gente\"",
+       subtitle = "La misma correlación, descontando cada vez más variables") +
   theme_minimal()
 ```
 
-Al condicionar en un solo ítem, la correlación baja a menos de la mitad. Al
-condicionar en todos los demás, prácticamente desaparece: los dos ítems no se
-relacionan **directamente**, sino a través del resto de la personalidad. En la red
-de la sección 5, la arista entre ellos es prácticamente cero.
+Al descontar un solo ítem, la correlación baja a menos de la mitad. Al descontar
+todos los demás, prácticamente desaparece: estamos en el caso **B**. Los dos
+ítems no se relacionan **directamente**, sino a través del resto de la
+personalidad. En la red de la sección 5, la arista entre ellos es prácticamente
+cero.
 
-Con tres variables se puede hacer a mano. Con 50, hay que condicionar cada par en
-las otras 48: son 1225 pares. La sección siguiente muestra que la inversa de la
-matriz de covarianza hace todo eso de una vez.
+Con tres variables se puede hacer a mano. Con 50, hay que hacer esto para cada
+par descontando los otros 48: son 1225 pares, y dos regresiones por par. La
+sección siguiente muestra que la inversa de la matriz de covarianza hace todo eso
+de una vez.
 
 ## Modelos gráficos gaussianos
 
-Si $X \sim N_p(\mu, \Sigma)$, la **matriz de precisión** es $\Theta = \Sigma^{-1}$, y
+**Qué es un grafo.** Un grafo es un conjunto de **nodos** unidos por **aristas**
+(líneas). En un modelo gráfico, cada nodo es una variable, y una arista entre dos
+nodos dice que esas dos variables tienen una relación **directa**: su
+correlación parcial, descontando todas las demás variables, es distinta de cero.
+Si dos nodos no están unidos, sus variables pueden estar correlacionadas, pero
+solo a través de otras: descontando el resto, su correlación es cero. A eso se lo
+llama **independencia condicional**.
+
+Un ejemplo con cinco variables, A a E:
+
+```{r grafo-ejemplo, fig.width = 8, fig.height = 2.8}
+nodos_cad <- tibble(nombre = LETTERS[1:5], x = 1:5, y = c(0, 1, 0, 1, 0))
+dibujar_grafo(
+  nodos_cad,
+  tibble(desde = c(LETTERS[1:4], "A"), hasta = c(LETTERS[2:5], "C"),
+         peso = c(rep(1, 4), 0.3),
+         etiqueta = c("arista", NA, NA, NA, "sin arista: A y C se relacionan solo a través de B"),
+         linea = c(rep("solid", 4), "dashed"), color = c(rep(NA, 4), "grey60")))
+```
+
+Cada variable tiene arista solo con sus vecinas. A y C no tienen arista: en los
+datos van a estar correlacionadas, porque las dos se relacionan con B, pero si
+descontamos B esa correlación desaparece.
+
+**La matriz de precisión.** La matriz de covarianza $\Sigma$ tiene una fila y
+una columna por variable, y en cada casillero la covarianza de un par: guarda las
+relaciones **marginales**. Su inversa, $\Theta = \Sigma^{-1}$, se llama **matriz
+de precisión**. Tiene el mismo tamaño, pero guarda las relaciones **parciales**:
+de cada casillero de $\Theta$ se obtiene la correlación parcial de ese par,
+descontando todas las demás variables:
 
 $$
-\rho_{ij \mid \text{resto}} = -\frac{\Theta_{ij}}{\sqrt{\Theta_{ii}\,\Theta_{jj}}}
-\qquad\Longrightarrow\qquad
+\rho_{ij \mid \text{resto}} = -\frac{\Theta_{ij}}{\sqrt{\Theta_{ii}\,\Theta_{jj}}}.
+$$
+
+El denominador solo re-escala el número para que quede entre −1 y 1, y el signo
+menos lo da vuelta. Lo importante: **la correlación parcial entre $i$ y $j$ es
+cero exactamente cuando $\Theta_{ij}$ es cero.** Entonces el grafo se lee de la
+matriz de precisión: hay arista entre $i$ y $j$ cuando $\Theta_{ij} \neq 0$.
+
+Si las variables tienen distribución normal multivariada,
+$X \sim N_p(\mu, \Sigma)$, una correlación parcial cero significa además que las
+dos variables son independientes dado el resto. Por eso estos modelos se llaman
+**modelos gráficos gaussianos**:
+
+$$
 \Theta_{ij} = 0 \iff X_i \perp X_j \mid \text{resto}.
 $$
 
-El grafo tiene una arista entre $i$ y $j$ cuando $\Theta_{ij} \neq 0$.
+Lo comprobamos con el ejemplo de la sección anterior: invirtiendo la matriz de
+covarianza obtenemos las mismas correlaciones parciales que calculamos con los
+residuos, sin ajustar ninguna regresión.
 
 ```{r parcial-precision}
+# De la matriz de precisión a la matriz de correlaciones parciales (fórmula de arriba)
 precision_a_parcial <- function(Theta) {
   P <- -cov2cor(Theta)
   diag(P) <- 1
   P
 }
-
-datos3 <- cbind(x = x, y = y, z = z)
-round(cor(datos3), 2)                          # marginal
-round(precision_a_parcial(solve(cov(datos3))), 2)  # parcial: x–y ≈ 0
 ```
+
+```{r parcial-precision-real, eval = hay_datos}
+# Descontando solo EXT7: la inversa de la covarianza de los tres ítems
+P_tres <- precision_a_parcial(solve(cov(big5[c("EXT1", "AGR2", "EXT7")])))
+# Descontando los otros 48: la inversa de la covarianza de los 50 ítems
+P_50 <- precision_a_parcial(solve(cov(big5)))
+
+tibble(descontando = c("Solo EXT7", "Los otros 48 ítems"),
+       con_residuos = c(r_dado_ext7, r_dado_resto),
+       con_la_precision = c(P_tres["EXT1", "AGR2"], P_50["EXT1", "AGR2"])) |>
+  mutate(across(where(is.numeric), ~ round(.x, 4)))
+```
+
+Una sola inversión de la matriz de 50 × 50 da las 1225 correlaciones parciales a
+la vez.
 
 ### La conexión con la regresión múltiple
 
-Cada fila de $\Theta$ es una regresión: si regresamos $X_i$ contra todas las demás,
+Cada fila de $\Theta$ es también una regresión. Si regresamos $X_i$ contra todas
+las demás variables, el coeficiente de cada $X_j$ es
 
 $$
 \beta_{ij} = -\frac{\Theta_{ij}}{\Theta_{ii}}.
 $$
 
-Un cero en $\Theta$ es un coeficiente cero en esa regresión. Por eso el Lasso, que
+Un cero en $\Theta$ es un coeficiente cero en esa regresión: la variable $j$ no
+ayuda a predecir $X_i$ una vez que se conocen las demás. Por eso el Lasso, que
 anula coeficientes, sirve para anular aristas.
 
 Lo comprobamos con los datos reales: regresamos `AGR2` ("Me interesa la gente")
 contra los otros 49 ítems y comparamos los coeficientes con los que salen de la
-matriz de precisión. No hace falta ajustar ninguna regresión para obtenerlos.
+fila de `AGR2` en la matriz de precisión.
 
 ```{r precision-regresion, eval = hay_datos}
 # Coeficientes de la regresión lineal múltiple
@@ -599,27 +734,98 @@ tibble(item = names(beta_lm), beta_lm, beta_precision) |>
 max(abs(beta_lm - beta_precision))   # diferencia máxima: error de redondeo
 ```
 
+La regresión dibujada como un grafo: `AGR2` en el centro y una línea hacia cada
+uno de los otros 49 ítems, más gruesa cuanto más grande es el coeficiente (verde
+si es positivo, naranja si es negativo). El color de cada ítem es su rasgo.
+
+```{r regresion-grafo, eval = hay_datos, fig.width = 8, fig.height = 7.5}
+# Los 49 ítems en un círculo, ordenados por rasgo; AGR2 en el centro
+beta_df <- tibble(item = names(beta_precision), beta = beta_precision) |>
+  mutate(item = factor(item, levels = items)) |>
+  arrange(item) |>
+  mutate(rasgo = grupo_item[match(item, items)],
+         angulo = pi / 2 - 2 * pi * (row_number() - 1) / n(),
+         x = cos(angulo), y = sin(angulo))
+
+nodos_reg <- bind_rows(
+  tibble(nombre = "AGR2", x = 0, y = 0, color = colores5[3]),
+  beta_df |> transmute(nombre = as.character(item), x, y,
+                       color = colores5[as.integer(rasgo)])
+)
+dibujar_grafo(nodos_reg,
+              beta_df |> transmute(desde = "AGR2", hasta = as.character(item), peso = beta),
+              titulo = "Regresión de AGR2 contra los otros 49 ítems",
+              tam_nodo = 9, tam_texto = 2.3, ancho = c(0.05, 4),
+              leyenda = setNames(rasgos, colores5))
+```
+
+Las líneas no pesan todas lo mismo. La más gruesa, por lejos, va a `AGR7` "Los
+demás no me interesan demasiado" (invertido), que dice casi lo mismo que `AGR2`.
+Le siguen otros ítems de amabilidad y unos pocos de otros rasgos, como `EXT3` "Me
+siento cómodo/a con gente". La mayoría de las líneas son finitas: esos ítems
+casi no ayudan a predecir `AGR2` una vez que se conocen los demás. Los ítems con
+líneas gruesas son los vecinos de `AGR2` en la red; el Lasso es lo que va a
+llevar a cero las más finitas. El grafo completo es este mismo dibujo hecho para
+cada uno de los 50 ítems a la vez.
+
 ### Una cadena: la precisión es dispersa, la correlación no
 
-Cadena A – B – C – D – E: cada variable depende solo de sus vecinas. La precisión
-tiene ceros fuera de la diagonal vecina; la correlación tiene todo lleno.
+Volvemos al ejemplo de las cinco variables en cadena, A – B – C – D – E, donde
+cada una se relaciona directamente solo con sus vecinas. Es como el teléfono
+descompuesto: A le pasa un mensaje a B, B a C, y así. Lo que escucha C se parece
+a lo que dijo A, pero solo porque pasó por B: si ya sabemos qué escuchó B, saber
+qué dijo A no agrega nada sobre C.
 
-```{r cadena, fig.width = 10, fig.height = 4}
+Para conocer la red verdadera, armamos el ejemplo al revés de como se trabaja
+con datos: primero escribimos la matriz de precisión $\Theta$, con un valor
+distinto de cero solo para cada par de vecinas, y de ella calculamos la matriz
+de correlación que produciría (su inversa, re-escalada a correlaciones).
+
+**Cómo leer los mapas de calor.** Cada casillero es un par de variables: el de la
+fila A y la columna C es la relación entre A y C. Rojo es positivo, azul
+negativo y blanco cero. La diagonal es cada variable consigo misma.
+
+```{r cadena, fig.width = 12, fig.height = 6.5}
 p_cad <- 5
 Theta_cad <- diag(p_cad)
 for (i in 1:(p_cad - 1)) Theta_cad[i, i + 1] <- Theta_cad[i + 1, i] <- -0.45
 dimnames(Theta_cad) <- list(LETTERS[1:p_cad], LETTERS[1:p_cad])
-Sigma_cad <- cov2cor(solve(Theta_cad))
+Sigma_cad <- cov2cor(solve(Theta_cad))   # la correlación que produce esta red
 
-patchwork_ok <- requireNamespace("patchwork", quietly = TRUE)
-g1 <- mapa_calor(Sigma_cad, "Correlación marginal")
-g2 <- mapa_calor(precision_a_parcial(Theta_cad), "Correlación parcial")
-if (patchwork_ok) patchwork::wrap_plots(g1, g2) else { print(g1); print(g2) }
+g0 <- dibujar_grafo(nodos_cad, tibble(desde = LETTERS[1:4], hasta = LETTERS[2:5], peso = 1),
+                    "La red: una cadena", tam_nodo = 12)
+g1 <- mapa_calor(Theta_cad, "1. Matriz de precisión Θ")
+g2 <- mapa_calor(Sigma_cad, "2. Correlación marginal")
+g3 <- mapa_calor(precision_a_parcial(Theta_cad), "3. Correlación parcial")
+patchwork::wrap_plots(g0, patchwork::wrap_plots(g1, g2, g3, guides = "collect"),
+                      ncol = 1, heights = c(1, 2.5))
 ```
+
+1. **Matriz de precisión.** Tiene números distintos de cero solo en la diagonal y
+   en los pares vecinos (A–B, B–C, C–D, D–E). Todos los demás pares, como A–C,
+   valen cero. Es el grafo escrito como una matriz: hay un número donde hay
+   arista y un cero donde no. Por eso se dice que la precisión es **dispersa**:
+   tiene muchos ceros.
+2. **Correlación marginal.** Es lo que veríamos al calcular correlaciones con
+   los datos. Todos los pares están correlacionados, aun los que no tienen
+   arista: A y C tienen 0.31, porque las dos se relacionan con B, y hasta A y E,
+   en las puntas de la cadena, tienen 0.09. Mirando solo esta matriz no se
+   adivina la cadena: todo parece conectado con todo.
+3. **Correlación parcial.** Sale de la matriz de precisión con la fórmula de
+   arriba. Los ceros quedan en los mismos lugares que en la precisión: A–C vale
+   0, porque una vez que se descuenta B, A no dice nada sobre C. El signo se da
+   vuelta (−0.45 en la precisión es una parcial de +0.45) y la diagonal se fija
+   en 1.
+
+En resumen: **la red se lee de la precisión, no de la correlación.** La
+correlación marginal mezcla las relaciones directas con las indirectas; la
+precisión y la correlación parcial dejan solo las directas.
 
 Con datos, la precisión estimada **nunca** tiene ceros exactos: por ruido, todas
 las parciales son un poco distintas de cero. En los datos reales, de las 1225
-correlaciones parciales ninguna es cero, aunque la mayoría son muy chicas:
+correlaciones parciales ninguna es cero, aunque la mayoría son muy chicas. En el
+histograma, cada barra cuenta cuántos pares de ítems tienen una correlación
+parcial en ese rango (de a 0.01):
 
 ```{r parciales-reales, eval = hay_datos, fig.height = 3.5}
 P_big5 <- precision_a_parcial(solve(R_big5))
@@ -631,7 +837,8 @@ c(pares = length(parciales),
 
 ggplot(tibble(parciales), aes(parciales)) +
   geom_histogram(binwidth = 0.01, fill = "#0072B2") +
-  labs(x = "Correlación parcial (dado el resto)", y = "Pares de ítems",
+  geom_vline(xintercept = 0, linetype = "dashed", color = "grey40") +
+  labs(x = "Correlación parcial (descontando los otros 48 ítems)", y = "Pares de ítems",
        title = "Muchas parciales cerca de cero, pero ninguna igual a cero") +
   theme_minimal()
 ```
@@ -664,6 +871,32 @@ Cada término, en palabras:
 Igual que en el Lasso de regresión, λ grande anula más entradas: menos aristas. El
 algoritmo de Friedman, Hastie y Tibshirani (2008) lo resuelve con una serie de
 regresiones Lasso, una por variable, que se repiten hasta converger.
+
+**La cadena, ahora con datos.** Volvemos a la cadena A – B – C – D – E de la
+sección 4.2.2, pero esta vez simulamos 300 observaciones a partir de ella y
+estimamos la red desde los datos, como haríamos en la práctica. Comparamos la
+matriz de correlaciones parciales que sale de invertir $S$ directamente con la
+del Graphical Lasso (λ = 0.1):
+
+```{r cadena-glasso, fig.width = 10, fig.height = 4}
+set.seed(2026)
+X_cad <- MASS::mvrnorm(300, mu = rep(0, p_cad), Sigma = Sigma_cad)
+colnames(X_cad) <- LETTERS[1:p_cad]
+S_cad <- cor(X_cad)
+glasso_cad <- glasso(S_cad, rho = 0.1, penalize.diagonal = FALSE)$wi
+dimnames(glasso_cad) <- dimnames(S_cad)
+
+patchwork::wrap_plots(
+  mapa_calor(precision_a_parcial(solve(S_cad)), "Invirtiendo S: ningún cero exacto"),
+  mapa_calor(precision_a_parcial(glasso_cad), "Graphical Lasso (λ = 0.1)"),
+  guides = "collect")
+```
+
+Invirtiendo $S$, los pares sin arista dan valores chicos pero distintos de cero
+(0.02, −0.05, …): con eso solo, todo estaría conectado con todo. El Graphical
+Lasso los lleva a cero exacto y recupera la cadena. A cambio, achica un poco las
+aristas verdaderas (0.45 pasa a valores entre 0.33 y 0.47): es el mismo precio
+que paga el Lasso de regresión, que achica los coeficientes que no anula.
 
 ### Una red conocida para verificar el método
 
@@ -700,14 +933,28 @@ c(aristas_verdaderas = sum(red_real$A) / 2,
 
 ### Un λ a mano
 
+Estimamos la red con un único valor, λ = 0.1, y contamos cuántas aristas quedan
+(pares con $\hat\Theta_{ij} \neq 0$), para compararlas con las de la red
+verdadera. Un solo λ no dice mucho: la sección siguiente recorre muchos.
+
 ```{r glasso-un-lambda}
 S_sim <- cor(X_sim)
 # penalize.diagonal = FALSE: solo se penaliza fuera de la diagonal, como en la fórmula
 ajuste <- glasso(S_sim, rho = 0.1, penalize.diagonal = FALSE)
-sum(ajuste$wi[upper.tri(ajuste$wi)] != 0)   # aristas con λ = 0.1
+c(aristas_estimadas  = sum(ajuste$wi[upper.tri(ajuste$wi)] != 0),   # con λ = 0.1
+  aristas_verdaderas = sum(red_real$A) / 2)
 ```
 
 ### El camino de regularización
+
+Ahora repetimos la estimación para 30 valores de λ, de chico a grande, y en cada
+uno comparamos la red estimada con la verdadera. El gráfico muestra dos
+proporciones en función de λ:
+
+- **Sensibilidad:** de las aristas verdaderas, qué proporción encuentra el
+  método. Queremos que sea alta.
+- **Falsos positivos:** de los pares que no tienen arista en la red verdadera, a
+  qué proporción el método les inventa una. Queremos que sea baja.
 
 ```{r camino}
 metricas <- function(estimada, verdad) {
@@ -780,8 +1027,13 @@ problema: perderse una relación o inventarla.
 
 ### Correlación marginal, red verdadera y red estimada
 
+Las tres redes con los nodos en el mismo lugar, para poder compararlas. Cada
+punto es una de las 50 variables, y su color es el grupo al que pertenece en la
+red verdadera. Cada línea es una arista, más gruesa cuanto más fuerte. En el
+primer gráfico, las líneas son las correlaciones marginales mayores a 0.1; en el
+tercero, las aristas que estimó el Graphical Lasso con el λ elegido por EBIC.
+
 ```{r tres-redes, fig.width = 12, fig.height = 4.5}
-colores5 <- c("#E69F00", "#56B4E9", "#009E73", "#CC79A7", "#0072B2")
 P_ebic <- precision_a_parcial(sel_ebic$opt.icov)
 dimnames(P_ebic) <- list(colnames(X_sim), colnames(X_sim))
 diag(P_ebic) <- 0
@@ -807,7 +1059,9 @@ aristas que inventa suelen ser finitas (pesos chicos).
 ### Sensibilidad a λ
 
 La red cambia bastante con λ. Conviene mostrarlo en lugar de presentar un único
-grafo como la verdad.
+grafo como la verdad. Los tres gráficos son la red estimada con tres valores de
+λ, de chico (izquierda) a grande (derecha), con los nodos en el mismo lugar que
+arriba.
 
 ```{r sensibilidad-sim, fig.width = 12, fig.height = 4.5}
 idx <- round(seq(5, 25, length.out = 3))
@@ -988,6 +1242,14 @@ esa elección. Un detalle de interpretación: con policóricas, la independencia
 condicional se refiere a las variables continuas de fondo, no a las respuestas
 de 1 a 5.
 
+**Cómo leer los dos gráficos.** Cada punto es uno de los 50 ítems y su color es
+el rasgo que mide. Cada línea une dos ítems: a la izquierda, su correlación
+marginal; a la derecha, su correlación parcial estimada por el Graphical Lasso
+(descontando todos los demás ítems). Las líneas son más gruesas cuanto más
+fuerte es la relación; para que el dibujo se pueda leer, solo se muestran las
+mayores a 0.05 en valor absoluto. Los ítems están en el mismo lugar en los dos
+gráficos, ubicados de forma que los muy conectados quedan cerca.
+
 ```{r marginal-vs-glasso, eval = hay_datos, fig.width = 13, fig.height = 6.5}
 grupos_lista <- split(seq_along(items), grupo_item)
 disposicion <- qgraph(W, DoNotPlot = TRUE, layout = "spring")$layout
@@ -1112,6 +1374,11 @@ c(replicas = n_replicas,
   rand_minimo       = min(resumen_replicas$rand_ajustado))
 ```
 
+En el histograma, cada barra cuenta en cuántas de las 100 muestras el índice de
+Rand ajustado cayó en ese rango. Una barra en 1 son las muestras en las que las
+cinco comunidades coinciden exactamente con los cinco rasgos; cuanto más a la
+izquierda, más ítems quedaron en una comunidad que no es la de su rasgo.
+
 ```{r replicacion-grafico, eval = hay_datos, fig.height = 3.5}
 ggplot(resumen_replicas, aes(rand_ajustado)) +
   geom_histogram(binwidth = 0.02, fill = "#0072B2", boundary = 1) +
@@ -1178,6 +1445,11 @@ n_boot <- 100
 set.seed(2026)
 boot_aristas <- bootnet(red_big5, nBoots = n_boot, nCores = 1, verbose = FALSE)
 ```
+
+En el histograma, cada arista de la red original se ubica según la proporción
+de las 100 repeticiones en que volvió a aparecer: a la derecha (cerca de 1) están
+las que aparecen siempre, a la izquierda las que aparecen pocas veces. El color
+separa las aristas entre ítems del mismo rasgo de las aristas entre rasgos.
 
 ```{r bootstrap-inclusion, eval = hay_datos, fig.height = 3.5}
 # Proporción de repeticiones en que aparece cada arista de la red original
